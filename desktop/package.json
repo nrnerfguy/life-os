@@ -1,0 +1,14 @@
+{
+  "name": "life-os-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Mac desktop wrapper for Life OS",
+  "main": "main.cjs",
+  "scripts": {
+    "prestart": "npm --prefix .. run build",
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^33.2.1"
+  }
+}

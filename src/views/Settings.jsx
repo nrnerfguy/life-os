@@ -1,0 +1,105 @@
+import React, { useEffect, useState } from 'react';
+import { api } from '../api.js';
+
+export default function Settings() {
+  const [calendarUrl, setCalendarUrl] = useState('');
+  const [loaded, setLoaded] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    api
+      .get('/settings')
+      .then((s) => {
+        setCalendarUrl(s.calendar_url || '');
+        setLoaded(true);
+      })
+      .catch((err) => setError(err.message));
+  }, []);
+
+  async function save(e) {
+    e.preventDefault();
+    setMessage('');
+    setError('');
+    try {
+      await api.put('/settings', { calendar_url: calendarUrl });
+      setMessage('Saved. Open Today to see your events.');
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  return (
+    <div className="view">
+      <header className="view-head">
+        <div>
+          <h1 className="view-title">Settings</h1>
+          <p className="view-sub">Connect your calendar and keep a copy of your data.</p>
+        </div>
+      </header>
+
+      {error && <div className="alert">{error}</div>}
+
+      <section className="card">
+        <h2>Google Calendar</h2>
+        <p className="muted">
+          Connect your calendar with a read-only link. Open Google Calendar on a computer, go to
+          Settings, click your calendar, then copy the address under "Secret address in iCal format"
+          and paste it below. Treat this link like a password: anyone with it can read your
+          calendar.
+        </p>
+        <form className="stack-form" onSubmit={save}>
+          <label className="field">
+            <span>Secret iCal link</span>
+            <input
+              value={calendarUrl}
+              onChange={(e) => setCalendarUrl(e.target.value)}
+              placeholder="https://calendar.google.com/calendar/ical/.../private-....ics"
+              disabled={!loaded}
+            />
+          </label>
+          <div className="row">
+            <button className="btn primary" type="submit" disabled={!loaded}>
+              Save link
+            </button>
+            {message && <span className="ok">{message}</span>}
+          </div>
+        </form>
+        <p className="hint">
+          The app fetches this link directly from Google. Events show on the Today page for each
+          day. Without a link, Today shows a short reminder instead.
+        </p>
+      </section>
+
+      <section className="card">
+        <h2>Backup</h2>
+        <p className="muted">
+          Download one file with all your tasks, habits, workouts, recipes, meals and check-ins.
+          Keep it somewhere safe. You can open it in any text editor.
+        </p>
+        <div className="row">
+          <a className="btn primary" href="/api/export" download>
+            Download backup
+          </a>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>Updates</h2>
+        <p className="muted">
+          Life OS checks for a new version from Git each time it opens. When a new version exists,
+          it installs the changes and rebuilds before the window opens. If you start the app with
+          the <code>start-life-os.command</code> file, it also pulls the latest version first.
+        </p>
+      </section>
+
+      <section className="card">
+        <h2>About</h2>
+        <p className="muted small">
+          Life OS keeps all records in a local file on this Mac: <code>server/data/life.db</code>.
+          There is no account and no cloud sync.
+        </p>
+      </section>
+    </div>
+  );
+}
