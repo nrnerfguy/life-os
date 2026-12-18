@@ -2,12 +2,13 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { db, getSetting, setSetting } from './db.js';
+import { db, dataDir, getSetting, setSetting } from './db.js';
 import { fetchIcalEvents } from './ical.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const rootDir = path.join(__dirname, '..');
-const distDir = path.join(rootDir, 'dist');
+const here =
+  typeof __dirname !== 'undefined' ? __dirname : path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.join(here, '..');
+const distDir = process.env.DIST_DIR || path.join(rootDir, 'dist');
 const PORT = Number(process.env.PORT || 3145);
 
 const app = express();
@@ -24,6 +25,50 @@ function badDate(res) {
   return res.status(400).json({ error: 'Bad date.' });
 }
 
+// ---------- backup helpers ----------
+
+function buildExportData() {
+  return {
+    exported_at: new Date().toISOString(),
+    version: 2,
+    tasks: db.prepare('SELECT * FROM tasks ORDER BY id').all(),
+    habits: db.prepare('SELECT * FROM habits ORDER BY id').all(),
+    habit_logs: db.prepare('SELECT * FROM habit_logs ORDER BY date').all(),
+    workouts: db.prepare('SELECT * FROM workouts ORDER BY id').all(),
+    recipes: db.prepare('SELECT * FROM recipes ORDER BY id').all(),
+    meals: db.prepare('SELECT * FROM meals ORDER BY id').all(),
+    checkins: db.prepare('SELECT * FROM checkins ORDER BY date').all(),
+    goals: db.prepare('SELECT * FROM goals ORDER BY id').all(),
+    milestones: db.prepare('SELECT * FROM milestones ORDER BY id').all(),
+    routines: db.prepare('SELECT * FROM routines ORDER BY id').all(),
+    routine_items: db.prepare('SELECT * FROM routine_items ORDER BY id').all(),
+    settings: db.prepare('SELECT * FROM settings').all(),
+  };
+}
+
+function writeDailyBackup() {
+  try {
+    const dir = path.join(dataDir, 'backups');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `life-os-${new Date().toISOString().slice(0, 10)}.json`);
+    if (!fs.existsSync(file)) {
+      fs.writeFileSync(file, JSON.stringify(buildExportData(), null, 2));
+    }
+    const files = fs
+      .readdirSync(dir)
+      .filter((f) => /^life-os-\d{4}-\d{2}-\d{2}\.json$/.test(f))
+      .sort();
+    while (files.length > 30) {
+      fs.unlinkSync(path.join(dir, files.shift()));
+    }
+  } catch (err) {
+    console.error('Daily backup failed:', err.message);
+  }
+}
+
+writeDailyBackup();
+setInterval(writeDailyBackup, 60 * 60 * 1000).unref();
+
 // ---------- overview ----------
 
 app.get('/api/overview', (req, res) => {
@@ -31,11 +76,7 @@ app.get('/api/overview', (req, res) => {
   if (!DATE_RE.test(date)) return badDate(res);
 
   const tasks = db
-    .prepare(
-      `SELECT id, title, date, done FROM tasks
-       WHERE date = ?
-       ORDER BY done ASC, id ASC`
-    )
+    .prepare('SELECT id, title, date, done FROM tasks WHERE date = ? ORDER BY done ASC, id ASC')
     .all(date);
   const overdue = db
     .prepare(
@@ -45,7 +86,7 @@ app.get('/api/overview', (req, res) => {
     )
     .all(date);
   const anytime = db
-    .prepare(`SELECT id, title, date, done FROM tasks WHERE date IS NULL ORDER BY done ASC, id ASC`)
+    .prepare('SELECT id, title, date, done FROM tasks WHERE date IS NULL ORDER BY done ASC, id ASC')
     .all();
 
   const habits = db
@@ -76,6 +117,39 @@ app.get('/api/overview', (req, res) => {
     };
 
   res.json({ date, tasks, overdue, anytime, habits, workouts, meals, recipes, checkin });
+});
+
+// ---------- week ----------
+
+app.get('/api/week', (req, res) => {
+  const start = String(req.query.start || '');
+  if (!DATE_RE.test(start)) return badDate(res);
+  const end = shiftDate(start, 6);
+
+  const days = [];
+  for (let i = 0; i < 7; i++) {
+    days.push({ date: shiftDate(start, i), tasks: [], meals: [], workouts: 0 });
+  }
+  const byDate = new Map(days.map((d) => [d.date, d]));
+
+  for (const t of db
+    .prepare('SELECT id, title, date, done FROM tasks WHERE date BETWEEN ? AND ? ORDER BY done ASC, id ASC')
+    .all(start, end)) {
+    byDate.get(t.date)?.tasks.push(t);
+  }
+  for (const m of db
+    .prepare('SELECT * FROM meals WHERE date BETWEEN ? AND ? ORDER BY id ASC')
+    .all(start, end)) {
+    byDate.get(m.date)?.meals.push(m);
+  }
+  for (const w of db
+    .prepare('SELECT date, COUNT(*) AS c FROM workouts WHERE date BETWEEN ? AND ? GROUP BY date')
+    .all(start, end)) {
+    const d = byDate.get(w.date);
+    if (d) d.workouts = w.c;
+  }
+
+  res.json({ start, end, days });
 });
 
 // ---------- tasks ----------
@@ -140,6 +214,13 @@ app.post('/api/habits/:id/toggle', (req, res) => {
 
 // ---------- workouts ----------
 
+function previousBest(exercise) {
+  const row = db
+    .prepare('SELECT MAX(weight) AS best FROM workouts WHERE exercise = ? COLLATE NOCASE AND weight > 0')
+    .get(exercise);
+  return row?.best || 0;
+}
+
 app.get('/api/workouts', (req, res) => {
   res.json(db.prepare('SELECT * FROM workouts ORDER BY date DESC, id DESC LIMIT 500').all());
 });
@@ -153,15 +234,111 @@ app.post('/api/workouts', (req, res) => {
   const notes = String(req.body?.notes || '').trim();
   if (!DATE_RE.test(date)) return badDate(res);
   if (!exercise) return res.status(400).json({ error: 'Add an exercise name.' });
+
+  const prevBest = previousBest(exercise);
   const info = db
     .prepare('INSERT INTO workouts (date, exercise, sets, reps, weight, notes) VALUES (?, ?, ?, ?, ?, ?)')
     .run(date, exercise, sets, reps, weight, notes);
-  res.json(db.prepare('SELECT * FROM workouts WHERE id = ?').get(info.lastInsertRowid));
+  const row = db.prepare('SELECT * FROM workouts WHERE id = ?').get(info.lastInsertRowid);
+  res.json({
+    ...row,
+    pr: { isRecord: weight > 0 && weight > prevBest, previousBest: prevBest || null },
+  });
 });
 
 app.delete('/api/workouts/:id', (req, res) => {
   db.prepare('DELETE FROM workouts WHERE id = ?').run(Number(req.params.id));
   res.json({ ok: true });
+});
+
+app.get('/api/exercises', (req, res) => {
+  res.json(
+    db
+      .prepare(
+        'SELECT exercise FROM workouts GROUP BY exercise ORDER BY COUNT(*) DESC, exercise ASC LIMIT 50'
+      )
+      .all()
+      .map((r) => r.exercise)
+  );
+});
+
+app.get('/api/exercise-history', (req, res) => {
+  const name = String(req.query.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'Exercise name is required.' });
+  const points = db
+    .prepare(
+      `SELECT date, MAX(weight) AS weight, COUNT(*) AS entries
+       FROM workouts
+       WHERE exercise = ? COLLATE NOCASE AND weight > 0
+       GROUP BY date ORDER BY date ASC LIMIT 180`
+    )
+    .all(name);
+  res.json({ name, points });
+});
+
+// ---------- routines ----------
+
+function routineWithItems(routine) {
+  return {
+    ...routine,
+    items: db.prepare('SELECT * FROM routine_items WHERE routine_id = ? ORDER BY id ASC').all(routine.id),
+  };
+}
+
+app.get('/api/routines', (req, res) => {
+  res.json(db.prepare('SELECT * FROM routines ORDER BY id DESC').all().map(routineWithItems));
+});
+
+app.post('/api/routines', (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+  const items = rawItems
+    .map((it) => ({
+      exercise: String(it?.exercise || '').trim(),
+      sets: Math.max(0, Number(it?.sets) || 0),
+      reps: Math.max(0, Number(it?.reps) || 0),
+      weight: Math.max(0, Number(it?.weight) || 0),
+    }))
+    .filter((it) => it.exercise);
+  if (!name) return res.status(400).json({ error: 'Routine needs a name.' });
+  if (items.length === 0) return res.status(400).json({ error: 'Add at least one exercise.' });
+
+  const info = db.prepare('INSERT INTO routines (name) VALUES (?)').run(name);
+  const insert = db.prepare(
+    'INSERT INTO routine_items (routine_id, exercise, sets, reps, weight) VALUES (?, ?, ?, ?, ?)'
+  );
+  for (const it of items) insert.run(info.lastInsertRowid, it.exercise, it.sets, it.reps, it.weight);
+  res.json(routineWithItems(db.prepare('SELECT * FROM routines WHERE id = ?').get(info.lastInsertRowid)));
+});
+
+app.delete('/api/routines/:id', (req, res) => {
+  const id = Number(req.params.id);
+  db.prepare('DELETE FROM routine_items WHERE routine_id = ?').run(id);
+  db.prepare('DELETE FROM routines WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+
+app.post('/api/routines/:id/log', (req, res) => {
+  const id = Number(req.params.id);
+  const date = String(req.body?.date || '');
+  if (!DATE_RE.test(date)) return badDate(res);
+  const routine = db.prepare('SELECT * FROM routines WHERE id = ?').get(id);
+  if (!routine) return res.status(404).json({ error: 'Routine not found.' });
+  const items = db.prepare('SELECT * FROM routine_items WHERE routine_id = ? ORDER BY id ASC').all(id);
+  if (items.length === 0) return res.status(400).json({ error: 'Routine has no exercises.' });
+
+  const insert = db.prepare(
+    'INSERT INTO workouts (date, exercise, sets, reps, weight, notes) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  const prs = [];
+  for (const it of items) {
+    const prevBest = previousBest(it.exercise);
+    insert.run(date, it.exercise, it.sets, it.reps, it.weight, '');
+    if (it.weight > 0 && it.weight > prevBest) {
+      prs.push({ exercise: it.exercise, weight: it.weight, previousBest: prevBest || null });
+    }
+  }
+  res.json({ count: items.length, prs });
 });
 
 // ---------- recipes & meals ----------
@@ -242,6 +419,91 @@ app.put('/api/checkins', (req, res) => {
   ).run(date, weight, mood, energy, note);
 
   res.json(db.prepare('SELECT * FROM checkins WHERE date = ?').get(date));
+});
+
+// ---------- goals ----------
+
+function goalWithMilestones(goal) {
+  return {
+    ...goal,
+    milestones: db.prepare('SELECT * FROM milestones WHERE goal_id = ? ORDER BY id ASC').all(goal.id),
+  };
+}
+
+app.get('/api/goals', (req, res) => {
+  const goals = db
+    .prepare("SELECT * FROM goals ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, created_at DESC, id DESC")
+    .all()
+    .map(goalWithMilestones);
+  res.json(goals);
+});
+
+app.post('/api/goals', (req, res) => {
+  const title = String(req.body?.title || '').trim();
+  const description = String(req.body?.description || '').trim();
+  const targetDate = req.body?.target_date ? String(req.body.target_date) : null;
+  if (!title) return res.status(400).json({ error: 'Goal needs a title.' });
+  if (targetDate && !DATE_RE.test(targetDate)) return badDate(res);
+  const info = db
+    .prepare('INSERT INTO goals (title, description, target_date) VALUES (?, ?, ?)')
+    .run(title, description, targetDate);
+  res.json(goalWithMilestones(db.prepare('SELECT * FROM goals WHERE id = ?').get(info.lastInsertRowid)));
+});
+
+app.patch('/api/goals/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const goal = db.prepare('SELECT * FROM goals WHERE id = ?').get(id);
+  if (!goal) return res.status(404).json({ error: 'Goal not found.' });
+  const title = req.body?.title !== undefined ? String(req.body.title).trim() : goal.title;
+  const description =
+    req.body?.description !== undefined ? String(req.body.description).trim() : goal.description;
+  const targetDate =
+    req.body?.target_date !== undefined ? req.body.target_date || null : goal.target_date;
+  const status = req.body?.status !== undefined ? String(req.body.status) : goal.status;
+  if (!title) return res.status(400).json({ error: 'Goal needs a title.' });
+  if (targetDate && !DATE_RE.test(targetDate)) return badDate(res);
+  if (!['active', 'done'].includes(status)) return res.status(400).json({ error: 'Bad status.' });
+  db.prepare('UPDATE goals SET title = ?, description = ?, target_date = ?, status = ? WHERE id = ?').run(
+    title,
+    description,
+    targetDate,
+    status,
+    id
+  );
+  res.json(goalWithMilestones(db.prepare('SELECT * FROM goals WHERE id = ?').get(id)));
+});
+
+app.delete('/api/goals/:id', (req, res) => {
+  const id = Number(req.params.id);
+  db.prepare('DELETE FROM milestones WHERE goal_id = ?').run(id);
+  db.prepare('DELETE FROM goals WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+
+app.post('/api/goals/:id/milestones', (req, res) => {
+  const goalId = Number(req.params.id);
+  const goal = db.prepare('SELECT id FROM goals WHERE id = ?').get(goalId);
+  if (!goal) return res.status(404).json({ error: 'Goal not found.' });
+  const title = String(req.body?.title || '').trim();
+  if (!title) return res.status(400).json({ error: 'Milestone needs a title.' });
+  const info = db.prepare('INSERT INTO milestones (goal_id, title) VALUES (?, ?)').run(goalId, title);
+  res.json(db.prepare('SELECT * FROM milestones WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.patch('/api/milestones/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const ms = db.prepare('SELECT * FROM milestones WHERE id = ?').get(id);
+  if (!ms) return res.status(404).json({ error: 'Milestone not found.' });
+  const title = req.body?.title !== undefined ? String(req.body.title).trim() : ms.title;
+  const done = req.body?.done !== undefined ? (req.body.done ? 1 : 0) : ms.done;
+  if (!title) return res.status(400).json({ error: 'Milestone needs a title.' });
+  db.prepare('UPDATE milestones SET title = ?, done = ? WHERE id = ?').run(title, done, id);
+  res.json(db.prepare('SELECT * FROM milestones WHERE id = ?').get(id));
+});
+
+app.delete('/api/milestones/:id', (req, res) => {
+  db.prepare('DELETE FROM milestones WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
 });
 
 // ---------- progress ----------
@@ -328,36 +590,7 @@ app.get('/api/progress', (req, res) => {
   res.json({ days, exercises, weights, habitCount, range });
 });
 
-app.get('/api/exercises', (req, res) => {
-  res.json(
-    db
-      .prepare(
-        'SELECT exercise FROM workouts GROUP BY exercise ORDER BY COUNT(*) DESC, exercise ASC LIMIT 50'
-      )
-      .all()
-      .map((r) => r.exercise)
-  );
-});
-
-app.get('/api/export', (req, res) => {
-  const data = {
-    exported_at: new Date().toISOString(),
-    version: 1,
-    tasks: db.prepare('SELECT * FROM tasks ORDER BY id').all(),
-    habits: db.prepare('SELECT * FROM habits ORDER BY id').all(),
-    habit_logs: db.prepare('SELECT * FROM habit_logs ORDER BY date').all(),
-    workouts: db.prepare('SELECT * FROM workouts ORDER BY id').all(),
-    recipes: db.prepare('SELECT * FROM recipes ORDER BY id').all(),
-    meals: db.prepare('SELECT * FROM meals ORDER BY id').all(),
-    checkins: db.prepare('SELECT * FROM checkins ORDER BY date').all(),
-    settings: db.prepare('SELECT * FROM settings').all(),
-  };
-  const filename = `life-os-backup-${new Date().toISOString().slice(0, 10)}.json`;
-  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-  res.json(data);
-});
-
-// ---------- settings & calendar ----------
+// ---------- settings, calendar, export ----------
 
 app.get('/api/settings', (req, res) => {
   res.json({ calendar_url: getSetting('calendar_url') || '' });
@@ -375,6 +608,12 @@ app.get('/api/calendar', async (req, res) => {
   if (!url) return res.json({ configured: false, events: [], error: null });
   const result = await fetchIcalEvents(url);
   res.json({ configured: true, events: result.events, error: result.error });
+});
+
+app.get('/api/export', (req, res) => {
+  const filename = `life-os-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.json(buildExportData());
 });
 
 // ---------- static frontend ----------

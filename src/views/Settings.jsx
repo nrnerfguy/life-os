@@ -74,8 +74,10 @@ export default function Settings() {
       <section className="card">
         <h2>Backup</h2>
         <p className="muted">
-          Download one file with all your tasks, habits, workouts, recipes, meals and check-ins.
-          Keep it somewhere safe. You can open it in any text editor.
+          Life OS saves a backup file by itself each day. The files sit in the <code>backups</code>{' '}
+          folder inside your data folder, and the app keeps the last 30 days. You can also download
+          a copy now. It holds all your tasks, habits, workouts, recipes, meals, check-ins, goals
+          and routines.
         </p>
         <div className="row">
           <a className="btn primary" href="/api/export" download>
@@ -96,8 +98,9 @@ export default function Settings() {
       <section className="card">
         <h2>About</h2>
         <p className="muted small">
-          Life OS keeps all records in a local file on this Mac: <code>server/data/life.db</code>.
-          There is no account and no cloud sync.
+          Life OS keeps all records in a local data folder on this Mac. The desktop app stores it at{' '}
+          <code>~/Library/Application Support/Life OS/data</code>, with daily backups in the{' '}
+          <code>backups</code> folder inside it. There is no account and no cloud sync.
         </p>
       </section>
     </div>

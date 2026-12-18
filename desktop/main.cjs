@@ -1,5 +1,5 @@
 // Mac desktop wrapper. Runs the Life OS server inside Electron and opens a window.
-// Data is stored in server/data/life.db in the project folder.
+// In development it loads ../server/index.js. In the packaged app it loads the bundled server.
 
 const { app, BrowserWindow, shell } = require('electron');
 const path = require('node:path');
@@ -8,6 +8,7 @@ const { execSync } = require('node:child_process');
 
 const PORT = process.env.PORT || 3145;
 const root = path.join(__dirname, '..');
+const isPackaged = app.isPackaged;
 
 let win;
 
@@ -21,6 +22,7 @@ function run(cmd) {
 
 // Pull the latest version from Git when a remote is set. Safe to skip.
 function pullUpdates() {
+  if (isPackaged) return;
   const remote = run('git remote get-url origin');
   if (!remote) return;
 
@@ -76,17 +78,25 @@ function waitForServer(url, tries = 40) {
 async function createWindow() {
   pullUpdates();
   process.env.PORT = String(PORT);
-  await import(path.join(root, 'server', 'index.js'));
+  process.env.DATA_DIR = path.join(app.getPath('userData'), 'data');
+
+  if (isPackaged) {
+    process.env.DIST_DIR = path.join(process.resourcesPath, 'app', 'dist');
+    require(path.join(process.resourcesPath, 'app', 'server.bundle.cjs'));
+  } else {
+    await import(path.join(root, 'server', 'index.js'));
+  }
+
   const target = `http://localhost:${PORT}`;
   await waitForServer(target);
 
   win = new BrowserWindow({
-    width: 1180,
-    height: 820,
+    width: 1220,
+    height: 860,
     minWidth: 760,
     minHeight: 600,
     title: 'Life OS',
-    backgroundColor: '#edf0f5',
+    backgroundColor: '#f5f5f2',
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 16, y: 16 },
     webPreferences: {

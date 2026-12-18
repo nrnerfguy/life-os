@@ -1,13 +1,26 @@
 import React, { useState } from 'react';
+import { localDate } from './api.js';
 import Today from './views/Today.jsx';
+import Week from './views/Week.jsx';
+import Goals from './views/Goals.jsx';
 import Workouts from './views/Workouts.jsx';
 import Recipes from './views/Recipes.jsx';
 import Progress from './views/Progress.jsx';
 import Settings from './views/Settings.jsx';
-import { IconToday, IconWorkout, IconRecipe, IconProgress, IconSettings } from './icons.jsx';
+import {
+  IconToday,
+  IconWeek,
+  IconGoals,
+  IconWorkout,
+  IconRecipe,
+  IconProgress,
+  IconSettings,
+} from './icons.jsx';
 
 const TABS = [
   { id: 'today', label: 'Today', icon: IconToday, View: Today },
+  { id: 'week', label: 'Week', icon: IconWeek, View: Week },
+  { id: 'goals', label: 'Goals', icon: IconGoals, View: Goals },
   { id: 'workouts', label: 'Workouts', icon: IconWorkout, View: Workouts },
   { id: 'recipes', label: 'Recipes', icon: IconRecipe, View: Recipes },
   { id: 'progress', label: 'Progress', icon: IconProgress, View: Progress },
@@ -24,6 +37,7 @@ function BrandMark() {
 
 export default function App() {
   const [tab, setTab] = useState('today');
+  const [focusDate, setFocusDate] = useState(localDate());
   const Current = TABS.find((t) => t.id === tab)?.View || Today;
 
   return (
@@ -55,7 +69,15 @@ export default function App() {
       </aside>
 
       <main className="main">
-        <Current goTo={setTab} />
+        <Current
+          goTo={setTab}
+          initialDate={focusDate}
+          onDateChange={setFocusDate}
+          onOpenDay={(d) => {
+            setFocusDate(d);
+            setTab('today');
+          }}
+        />
       </main>
 
       <nav className="tabbar" aria-label="Sections">

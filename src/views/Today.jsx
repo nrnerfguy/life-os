@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { api, localDate, addDays, formatLongDate } from '../api.js';
+import { api, localDate, addDays, formatLongDate, eventLocalDate, eventTime } from '../api.js';
 import Loading from '../Loading.jsx';
 
 const MOODS = ['Low', 'Meh', 'Okay', 'Good', 'Great'];
@@ -9,22 +9,6 @@ function greeting() {
   if (h < 12) return 'Good morning';
   if (h < 18) return 'Good afternoon';
   return 'Good evening';
-}
-
-function eventLocalDate(ev) {
-  if (ev.allDay) return ev.start.slice(0, 10);
-  if (ev.start.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(ev.start)) {
-    return localDate(new Date(ev.start));
-  }
-  return ev.start.slice(0, 10);
-}
-
-function eventTime(ev) {
-  if (ev.allDay) return 'All day';
-  if (ev.start.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(ev.start)) {
-    return new Date(ev.start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  }
-  return ev.start.slice(11, 16);
 }
 
 function DayRing({ pct, done, total }) {
@@ -54,9 +38,20 @@ function DayRing({ pct, done, total }) {
 
 const emptyCheckin = { body_weight: '', mood: null, energy: null, note: '' };
 
-export default function Today() {
+export default function Today({ initialDate, onDateChange }) {
   const today = localDate();
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(initialDate || today);
+  const [prMsg, setPrMsg] = useState('');
+  const prTimer = useRef(null);
+
+  function goDate(next) {
+    setDate(next);
+    if (onDateChange) onDateChange(next);
+  }
+
+  useEffect(() => {
+    if (initialDate) setDate(initialDate);
+  }, [initialDate]);
   const [data, setData] = useState(null);
   const [cal, setCal] = useState({ configured: false, events: [], error: null });
   const [error, setError] = useState('');
@@ -109,7 +104,10 @@ export default function Today() {
       .get('/exercises')
       .then(setExerciseNames)
       .catch(() => {});
-    return () => clearTimeout(flashTimer.current);
+    return () => {
+      clearTimeout(flashTimer.current);
+      clearTimeout(prTimer.current);
+    };
   }, []);
 
   async function run(fn) {
@@ -145,13 +143,22 @@ export default function Today() {
     e.preventDefault();
     if (!exercise.trim()) return;
     await run(async () => {
-      await api.post('/workouts', {
+      const res = await api.post('/workouts', {
         date,
         exercise,
         sets: Number(sets) || 0,
         reps: Number(reps) || 0,
         weight: Number(weight) || 0,
       });
+      if (res.pr?.isRecord) {
+        setPrMsg(
+          res.pr.previousBest
+            ? `New personal record: ${res.exercise} at ${res.weight} kg. Your old best was ${res.pr.previousBest} kg.`
+            : `First record logged: ${res.exercise} at ${res.weight} kg.`
+        );
+        clearTimeout(prTimer.current);
+        prTimer.current = setTimeout(() => setPrMsg(''), 6000);
+      }
       setExercise('');
       setWeight('');
       api.get('/exercises').then(setExerciseNames).catch(() => {});
@@ -257,7 +264,7 @@ export default function Today() {
           <div className="hero-controls">
             <button
               className="hero-btn"
-              onClick={() => setDate(addDays(date, -1))}
+              onClick={() => goDate(addDays(date, -1))}
               aria-label="Previous day"
             >
               ←
@@ -266,19 +273,19 @@ export default function Today() {
               className="hero-date-input"
               type="date"
               value={date}
-              onChange={(e) => e.target.value && setDate(e.target.value)}
+              onChange={(e) => e.target.value && goDate(e.target.value)}
               aria-label="Jump to date"
             />
             <button
               className="hero-btn"
-              onClick={() => setDate(addDays(date, 1))}
+              onClick={() => goDate(addDays(date, 1))}
               aria-label="Next day"
             >
               →
             </button>
             <button
               className="hero-btn"
-              onClick={() => setDate(today)}
+              onClick={() => goDate(today)}
               disabled={date === today}
             >
               Back to today
@@ -288,6 +295,7 @@ export default function Today() {
       </section>
 
       {error && <div className="alert">{error}</div>}
+      {prMsg && <div className="alert success">{prMsg}</div>}
 
       <div className="grid-2">
         <section className="card">

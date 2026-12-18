@@ -1,14 +1,46 @@
 {
   "name": "life-os-desktop",
+  "productName": "Life OS",
   "private": true,
   "version": "0.1.0",
   "description": "Mac desktop wrapper for Life OS",
   "main": "main.cjs",
   "scripts": {
     "prestart": "npm --prefix .. run build",
-    "start": "electron ."
+    "start": "electron .",
+    "predist": "npm --prefix .. run build && node ../scripts/bundle-server.mjs",
+    "dist": "electron-builder --mac"
   },
   "devDependencies": {
-    "electron": "^33.2.1"
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.lifeos.desktop",
+    "productName": "Life OS",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "server.bundle.cjs",
+        "to": "app/server.bundle.cjs"
+      },
+      {
+        "from": "../dist",
+        "to": "app/dist"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    }
   }
 }

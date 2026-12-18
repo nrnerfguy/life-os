@@ -30,25 +30,18 @@ function Bars({ data, valueKey, label, color }) {
   );
 }
 
-function WeightChart({ weights }) {
-  if (weights.length === 0) {
-    return (
-      <p className="empty">
-        Add your body weight in the Daily check-in on the Today page to see the trend here.
-      </p>
-    );
-  }
+function TrendChart({ points, emptyText, unit = 'kg' }) {
+  if (points.length === 0) return <p className="empty">{emptyText}</p>;
   const W = 640;
   const H = 150;
   const PAD = 18;
-  const vals = weights.map((w) => w.weight);
+  const vals = points.map((p) => p.value);
   const min = Math.min(...vals);
   const max = Math.max(...vals);
   const span = max - min;
-  const x = (i) =>
-    weights.length === 1 ? W / 2 : PAD + (i * (W - 2 * PAD)) / (weights.length - 1);
+  const x = (i) => (points.length === 1 ? W / 2 : PAD + (i * (W - 2 * PAD)) / (points.length - 1));
   const y = (v) => (span === 0 ? H / 2 : H - PAD - ((v - min) / span) * (H - 2 * PAD));
-  const points = weights.map((w, i) => `${x(i)},${y(w.weight)}`).join(' ');
+  const line = points.map((p, i) => `${x(i)},${y(p.value)}`).join(' ');
   const first = vals[0];
   const last = vals[vals.length - 1];
   const delta = Math.round((last - first) * 10) / 10;
@@ -57,33 +50,35 @@ function WeightChart({ weights }) {
     <div>
       <div className="row wrap">
         <div className="stat inline">
-          <span className="stat-num">{last} kg</span>
-          <span className="stat-label">Latest weight</span>
+          <span className="stat-num">
+            {last} {unit}
+          </span>
+          <span className="stat-label">Latest</span>
         </div>
-        {weights.length > 1 && (
+        {points.length > 1 && (
           <div className="stat inline">
             <span className="stat-num">
               {delta > 0 ? '+' : ''}
-              {delta} kg
+              {delta} {unit}
             </span>
             <span className="stat-label">Change in this range</span>
           </div>
         )}
       </div>
-      <svg className="line-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Body weight trend">
-        <polyline points={points} fill="none" stroke="var(--cobalt)" strokeWidth="2.5" />
-        {weights.map((w, i) => (
-          <circle key={w.date} cx={x(i)} cy={y(w.weight)} r="4">
-            <title>{`${w.date}: ${w.weight} kg`}</title>
+      <svg className="line-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Trend chart">
+        <polyline points={line} fill="none" stroke="var(--green)" strokeWidth="2.5" />
+        {points.map((p, i) => (
+          <circle key={p.date} cx={x(i)} cy={y(p.value)} r="4">
+            <title>{`${p.date}: ${p.value} ${unit}`}</title>
           </circle>
         ))}
       </svg>
       <div className="bar-axis">
         <span>
-          {weights[0].date.slice(5)}: {first} kg
+          {points[0].date.slice(5)}: {first} {unit}
         </span>
         <span>
-          {weights[weights.length - 1].date.slice(5)}: {last} kg
+          {points[points.length - 1].date.slice(5)}: {last} {unit}
         </span>
       </div>
     </div>
@@ -94,6 +89,8 @@ export default function Progress() {
   const [data, setData] = useState(null);
   const [range, setRange] = useState(30);
   const [error, setError] = useState('');
+  const [exerciseName, setExerciseName] = useState('');
+  const [history, setHistory] = useState(null);
 
   useEffect(() => {
     let live = true;
@@ -103,6 +100,7 @@ export default function Progress() {
         if (live) {
           setData(res);
           setError('');
+          setExerciseName((current) => current || res.exercises[0]?.exercise || '');
         }
       })
       .catch((err) => {
@@ -112,6 +110,25 @@ export default function Progress() {
       live = false;
     };
   }, [range]);
+
+  useEffect(() => {
+    if (!exerciseName) {
+      setHistory(null);
+      return;
+    }
+    let live = true;
+    api
+      .get(`/exercise-history?name=${encodeURIComponent(exerciseName)}`)
+      .then((res) => {
+        if (live) setHistory(res.points);
+      })
+      .catch(() => {
+        if (live) setHistory([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [exerciseName]);
 
   if (!data) {
     return (
@@ -134,7 +151,7 @@ export default function Progress() {
     data.habitCount > 0 ? Math.round((sum(days, 'habits') / (data.habitCount * range)) * 100) : 0;
   const moodAvg = avg(days, 'mood');
   const energyAvg = avg(days, 'energy');
-  const firstIndex = days[0]?.date ?? '';
+  const weightPoints = data.weights.map((w) => ({ date: w.date, value: w.weight }));
 
   return (
     <div className="view">
@@ -181,16 +198,19 @@ export default function Progress() {
       <section className="card">
         <h2>Daily follow-through</h2>
         <div className="charts">
-          <Bars data={days} valueKey="tasks" label="Tasks completed each day" color="var(--cobalt)" />
-          <Bars data={days} valueKey="habits" label="Habits kept each day" color="var(--mint)" />
-          <Bars data={days} valueKey="volume" label="Training volume each day" color="var(--coral)" />
+          <Bars data={days} valueKey="tasks" label="Tasks completed each day" color="var(--ink)" />
+          <Bars data={days} valueKey="habits" label="Habits kept each day" color="var(--green)" />
+          <Bars data={days} valueKey="volume" label="Training volume each day" color="#9aa39b" />
         </div>
       </section>
 
       <div className="grid-2">
         <section className="card">
           <h2>Body weight</h2>
-          <WeightChart weights={data.weights} />
+          <TrendChart
+            points={weightPoints}
+            emptyText="Add your body weight in the Daily check-in on the Today page to see the trend here."
+          />
         </section>
 
         <section className="card">
@@ -214,6 +234,34 @@ export default function Progress() {
           )}
         </section>
       </div>
+
+      <section className="card">
+        <h2>Exercise progress</h2>
+        {data.exercises.length === 0 ? (
+          <p className="empty">Log workouts to see your best lifts and progress here.</p>
+        ) : (
+          <>
+            <label className="field narrow-field">
+              <span>Exercise</span>
+              <select value={exerciseName} onChange={(e) => setExerciseName(e.target.value)}>
+                {data.exercises.map((e) => (
+                  <option key={e.exercise} value={e.exercise}>
+                    {e.exercise}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {history === null ? (
+              <p className="empty">Loading chart...</p>
+            ) : (
+              <TrendChart
+                points={history.map((p) => ({ date: p.date, value: p.weight }))}
+                emptyText="No weighted sets logged for this exercise yet. Add a weight when you log it to see the chart."
+              />
+            )}
+          </>
+        )}
+      </section>
 
       <section className="card">
         <h2>Exercise records</h2>

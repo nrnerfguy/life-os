@@ -18,6 +18,21 @@ export const IconToday = () => (
   </svg>
 );
 
+export const IconWeek = () => (
+  <svg {...base}>
+    <rect x="3" y="4" width="18" height="18" rx="3" />
+    <path d="M3 10h18M8 2v4M16 2v4M8 14h2M14 14h2M8 18h2M14 18h2" />
+  </svg>
+);
+
+export const IconGoals = () => (
+  <svg {...base}>
+    <circle cx="12" cy="12" r="9" />
+    <circle cx="12" cy="12" r="5" />
+    <circle cx="12" cy="12" r="1" />
+  </svg>
+);
+
 export const IconWorkout = () => (
   <svg {...base}>
     <path d="M6.5 6.5v11M17.5 6.5v11M3 9v6M21 9v6M6.5 12h11" />

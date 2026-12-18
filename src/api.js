@@ -39,6 +39,13 @@ export function addDays(dateStr, n) {
   return localDate(new Date(y, m - 1, d + n));
 }
 
+export function startOfWeek(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  const offset = (dt.getDay() + 6) % 7; // Monday is the first day
+  return addDays(dateStr, -offset);
+}
+
 export function formatLongDate(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   return new Date(y, m - 1, d).toLocaleDateString(undefined, {
@@ -46,4 +53,33 @@ export function formatLongDate(dateStr) {
     month: 'long',
     day: 'numeric',
   });
+}
+
+export function formatShortDate(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+export function formatDayName(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'long' });
+}
+
+export function eventLocalDate(ev) {
+  if (ev.allDay) return ev.start.slice(0, 10);
+  if (ev.start.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(ev.start)) {
+    return localDate(new Date(ev.start));
+  }
+  return ev.start.slice(0, 10);
+}
+
+export function eventTime(ev) {
+  if (ev.allDay) return 'All day';
+  if (ev.start.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(ev.start)) {
+    return new Date(ev.start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  return ev.start.slice(11, 16);
 }
