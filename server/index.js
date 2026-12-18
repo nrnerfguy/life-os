@@ -10,6 +10,7 @@ const here =
 const rootDir = path.join(here, '..');
 const distDir = process.env.DIST_DIR || path.join(rootDir, 'dist');
 const PORT = Number(process.env.PORT || 3145);
+const HOST = process.env.HOST || '0.0.0.0';
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
@@ -630,6 +631,6 @@ app.use('/api', (req, res) => {
   res.status(404).json({ error: 'Not found.' });
 });
 
-app.listen(PORT, '0.0.0.0', () => {
+app.listen(PORT, HOST, () => {
   console.log(`Life OS is running on http://localhost:${PORT}`);
 });

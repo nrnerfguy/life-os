@@ -14,13 +14,13 @@ if [ -d .git ] || [ -f .git ]; then
   fi
 fi
 
-if [ ! -d node_modules ]; then
-  echo "Installing app files (first run only)..."
+if [ ! -d node_modules ] || [ package.json -nt node_modules ] || [ package-lock.json -nt node_modules ]; then
+  echo "Installing app files..."
   npm install --no-audit --no-fund
 fi
 
-if [ ! -d desktop/node_modules ]; then
-  echo "Installing desktop files (first run only)..."
+if [ ! -d desktop/node_modules ] || [ desktop/package.json -nt desktop/node_modules ]; then
+  echo "Installing desktop files..."
   npm --prefix desktop install --no-audit --no-fund
 fi
 

@@ -33,13 +33,18 @@
       {
         "from": "../dist",
         "to": "app/dist"
+      },
+      {
+        "from": "repo.json",
+        "to": "repo.json"
       }
     ],
+    "afterPack": "afterPack.cjs",
     "mac": {
       "category": "public.app-category.productivity",
+      "identity": null,
       "target": [
-        "dmg",
-        "zip"
+        "dir"
       ]
     }
   }

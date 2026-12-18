@@ -1,5 +1,7 @@
-// Bundles the server and its dependencies into one file for the packaged Mac app.
+// Prepares files for the packaged Mac app:
+// bundles the server and saves the repo path so the app can pull updates.
 import { build } from 'esbuild';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -15,3 +17,9 @@ await build({
   outfile: path.join(root, 'desktop', 'server.bundle.cjs'),
   logLevel: 'info',
 });
+
+fs.writeFileSync(
+  path.join(root, 'desktop', 'repo.json'),
+  JSON.stringify({ repoRoot: root }, null, 2) + '\n'
+);
+console.log(`Packaged app will pull updates from ${root}`);

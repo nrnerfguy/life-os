@@ -4,6 +4,7 @@ server/data
 desktop/node_modules
 desktop/release
 desktop/server.bundle.cjs
+desktop/repo.json
 .DS_Store
 *.log
 life-os-source.zip
