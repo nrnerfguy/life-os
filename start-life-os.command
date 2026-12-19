@@ -19,7 +19,7 @@ if [ ! -d node_modules ] || [ package.json -nt node_modules ] || [ package-lock.
   npm install --no-audit --no-fund
 fi
 
-if [ ! -d desktop/node_modules ] || [ desktop/package.json -nt desktop/node_modules ]; then
+if [ ! -d desktop/node_modules ] || [ desktop/package.json -nt desktop/node_modules ] || [ desktop/package-lock.json -nt desktop/node_modules ]; then
   echo "Installing desktop files..."
   npm --prefix desktop install --no-audit --no-fund
 fi

@@ -2,6 +2,7 @@ node_modules
 dist
 server/data
 desktop/node_modules
+desktop/package-lock.json
 desktop/release
 desktop/server.bundle.cjs
 desktop/repo.json
