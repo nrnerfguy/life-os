@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFile, execFileSync, spawn } = require('node:child_process');
 
 const NODE_DIRS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 const GIT_TIMEOUT = 15000;
@@ -25,6 +25,7 @@ function nodeDirs(nodeBin) {
   return nodeBin ? [path.dirname(nodeBin)] : [];
 }
 
+// Short sync command, used by needsRebuild.
 function run(bin, args, cwd, extraDirs = []) {
   try {
     return execFileSync(bin, args, { cwd, env: childEnv(extraDirs), stdio: 'pipe', timeout: GIT_TIMEOUT })
@@ -33,6 +34,66 @@ function run(bin, args, cwd, extraDirs = []) {
   } catch {
     return null;
   }
+}
+
+// Short async command; resolves to trimmed stdout, or null when it fails.
+function runAsync(bin, args, cwd, extraDirs = []) {
+  return new Promise((resolve) => {
+    execFile(
+      bin,
+      args,
+      {
+        cwd,
+        env: childEnv(extraDirs),
+        encoding: 'utf8',
+        timeout: GIT_TIMEOUT,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+      (err, stdout) => resolve(err ? null : String(stdout).trim())
+    );
+  });
+}
+
+// Long async command (git pull, npm). Sends each output line to onLine.
+function runStream(bin, args, cwd, env, timeout, onLine) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (err) {
+      resolve({ ok: false, tail: String((err && err.message) || err) });
+      return;
+    }
+    let tail = '';
+    const feed = (text) => {
+      tail = (tail + text).slice(-1600);
+      if (onLine) {
+        for (const line of text.split('\n')) if (line.trim()) onLine(line.trim());
+      }
+    };
+    if (child.stdout) child.stdout.on('data', (d) => feed(d.toString()));
+    if (child.stderr) child.stderr.on('data', (d) => feed(d.toString()));
+
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill('SIGKILL');
+      } catch {}
+    }, timeout);
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve({ ok, tail });
+    };
+    child.on('error', (err) => {
+      tail += '\n' + String((err && err.message) || err);
+      finish(false);
+    });
+    child.on('close', (code) => finish(code === 0 && !timedOut));
+  });
 }
 
 function findNode() {
@@ -87,90 +148,78 @@ function findRepoRoot({ packaged, resourcesPath, appDir }) {
   return { repoRoot, builtCommit };
 }
 
-function installAndBuild(repoRoot, changed, extraDirs = []) {
+// onStep(text): short status for the window. onLine(line): command output for the log.
+async function installAndBuild(repoRoot, changed, extraDirs = [], onStep, onLine) {
   const env = childEnv(extraDirs);
-  try {
-    const needsRootInstall =
-      changed.some((file) => /^package(-lock)?\.json$/.test(file)) ||
-      !fs.existsSync(path.join(repoRoot, 'node_modules'));
-    if (needsRootInstall) {
-      execFileSync('npm', ['install', '--no-audit', '--no-fund'], {
-        cwd: repoRoot,
-        env,
-        stdio: 'inherit',
-        timeout: NPM_TIMEOUT,
-      });
-    }
-    if (changed.some((file) => /^desktop\/package(-lock)?\.json$/.test(file))) {
-      execFileSync('npm', ['install', '--no-audit', '--no-fund'], {
-        cwd: path.join(repoRoot, 'desktop'),
-        env,
-        stdio: 'inherit',
-        timeout: NPM_TIMEOUT,
-      });
-    }
-    execFileSync('npm', ['run', 'build'], {
-      cwd: repoRoot,
-      env,
-      stdio: 'inherit',
-      timeout: NPM_TIMEOUT,
-    });
-    return true;
-  } catch {
-    console.warn('Update install failed. Starting the current version.');
-    return false;
+  const installArgs = ['install', '--no-audit', '--no-fund'];
+  const steps = [];
+  const needsRootInstall =
+    changed.some((file) => /^package(-lock)?\.json$/.test(file)) ||
+    !fs.existsSync(path.join(repoRoot, 'node_modules'));
+  if (needsRootInstall) {
+    steps.push({ label: 'Installing the latest files…', cwd: repoRoot, args: installArgs });
   }
+  if (changed.some((file) => /^desktop\/package(-lock)?\.json$/.test(file))) {
+    steps.push({ label: 'Installing the window files…', cwd: path.join(repoRoot, 'desktop'), args: installArgs });
+  }
+  steps.push({ label: 'Building the new version…', cwd: repoRoot, args: ['run', 'build'] });
+
+  for (const step of steps) {
+    if (onStep) onStep(step.label);
+    const result = await runStream('npm', step.args, step.cwd, env, NPM_TIMEOUT, onLine);
+    if (!result.ok) {
+      console.warn('Update install failed. Starting the current version.');
+      return false;
+    }
+  }
+  return true;
 }
 
 // Build the app files again when they are missing (for example after a partial clone).
-function ensureBuilt(repoRoot, extraDirs) {
+async function ensureBuilt(repoRoot, extraDirs, onStep, onLine) {
   const hasModules = fs.existsSync(path.join(repoRoot, 'node_modules'));
   const hasDist = fs.existsSync(path.join(repoRoot, 'dist', 'index.html'));
   if (hasModules && hasDist) return null;
   console.log('Life OS files are missing. Installing and building...');
-  return installAndBuild(repoRoot, [], extraDirs) ? 'updated' : 'failed';
+  return (await installAndBuild(repoRoot, [], extraDirs, onStep, onLine)) ? 'updated' : 'failed';
 }
 
 // Pull the newest code from Git. Safe to skip when Git or the remote is missing.
 // Returns 'updated' (new code, or missing files rebuilt, is ready), 'current'
 // (already newest), 'failed' (new code pulled but the install or build failed),
 // or 'skipped' (could not check).
-function pullUpdates(repoRoot, nodeBin) {
+async function pullUpdates(repoRoot, nodeBin, options = {}) {
+  const { onStep, onLine } = options;
   if (!repoRoot) return 'skipped';
   const extra = nodeDirs(nodeBin);
-  if (!run('git', ['remote', 'get-url', 'origin'], repoRoot, extra)) {
-    return ensureBuilt(repoRoot, extra) || 'skipped';
+  if (!(await runAsync('git', ['remote', 'get-url', 'origin'], repoRoot, extra))) {
+    return (await ensureBuilt(repoRoot, extra, onStep, onLine)) || 'skipped';
   }
 
-  const before = run('git', ['rev-parse', 'HEAD'], repoRoot, extra);
-  if (!before) return ensureBuilt(repoRoot, extra) || 'skipped';
+  const before = await runAsync('git', ['rev-parse', 'HEAD'], repoRoot, extra);
+  if (!before) return (await ensureBuilt(repoRoot, extra, onStep, onLine)) || 'skipped';
 
+  if (onStep) onStep('Checking for updates…');
   console.log('Checking for updates...');
-  try {
-    execFileSync('git', ['pull', '--ff-only'], {
-      cwd: repoRoot,
-      env: childEnv(extra),
-      stdio: 'inherit',
-      timeout: GIT_TIMEOUT,
-    });
-  } catch {
+  const pulled = await runStream('git', ['pull', '--ff-only'], repoRoot, childEnv(extra), GIT_TIMEOUT, onLine);
+  if (!pulled.ok) {
     console.warn('Could not update now. Starting the current version.');
-    return ensureBuilt(repoRoot, extra) || 'skipped';
+    return (await ensureBuilt(repoRoot, extra, onStep, onLine)) || 'skipped';
   }
 
-  const after = run('git', ['rev-parse', 'HEAD'], repoRoot, extra);
+  const after = await runAsync('git', ['rev-parse', 'HEAD'], repoRoot, extra);
   if (!after || after === before) {
-    const rebuilt = ensureBuilt(repoRoot, extra);
+    const rebuilt = await ensureBuilt(repoRoot, extra, onStep, onLine);
     if (rebuilt) return rebuilt;
     console.log('Life OS is up to date.');
     return 'current';
   }
 
   console.log('New version found. Installing and building...');
-  const changed = (run('git', ['diff', '--name-only', before, after], repoRoot, extra) || '')
+  const changed = ((await runAsync('git', ['diff', '--name-only', before, after], repoRoot, extra)) || '')
     .split('\n')
     .filter(Boolean);
-  if (!installAndBuild(repoRoot, changed, extra)) return 'failed';
+  if (!(await installAndBuild(repoRoot, changed, extra, onStep, onLine))) return 'failed';
   return 'updated';
 }
 
@@ -186,6 +235,7 @@ function needsRebuild(repoRoot, builtCommit) {
       'HEAD',
       '--',
       'desktop/main.cjs',
+      'desktop/pages.cjs',
       'desktop/updater.cjs',
       'desktop/window-state.cjs',
       'desktop/menu.cjs',

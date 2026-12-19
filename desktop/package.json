@@ -23,6 +23,7 @@
     },
     "files": [
       "main.cjs",
+      "pages.cjs",
       "updater.cjs",
       "window-state.cjs",
       "menu.cjs",

@@ -10,6 +10,7 @@ const { spawn } = require('node:child_process');
 const { childEnv, findNode, findRepoRoot, pullUpdates, needsRebuild } = require('./updater.cjs');
 const { MIN_WIDTH, MIN_HEIGHT, loadWindowState, saveWindowState } = require('./window-state.cjs');
 const { buildMenu } = require('./menu.cjs');
+const { splashUrl, errorPageUrl } = require('./pages.cjs');
 
 const PORT = process.env.PORT || 3145;
 const isPackaged = app.isPackaged;
@@ -26,13 +27,18 @@ let updating = false;
 let errorTail = '';
 let context = { repoRoot: null, builtCommit: '', nodeBin: null };
 
-// ---------- log file (userData/data/life-os.log) ----------
+// ---------- data folder and log file ----------
 
+function dataFolder() {
+  return path.join(app.getPath('userData'), 'data');
+}
+
+// Steps go to userData/data/life-os.log, so a failed launch leaves a trace.
 function log(...parts) {
   const line = `${new Date().toISOString()} ${parts.join(' ')}`;
   console.log(line);
   try {
-    const dir = path.join(app.getPath('userData'), 'data');
+    const dir = dataFolder();
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, 'life-os.log');
     try {
@@ -40,43 +46,6 @@ function log(...parts) {
     } catch {}
     fs.appendFileSync(file, line + '\n');
   } catch {}
-}
-
-// ---------- built-in pages ----------
-
-function pageUrl(html) {
-  return 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
-}
-
-function esc(s) {
-  return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-}
-
-const PAGE_HEAD = `<!doctype html><html><head><meta charset="utf-8"><title>Life OS</title><style>
-html,body{min-height:100%;margin:0}
-body{box-sizing:border-box;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:48px;background:#f5f5f2;color:#111311;font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
-.wrap{max-width:560px;text-align:center}
-.mark{width:38px;height:38px;margin:0 auto 18px;border-radius:50%;border:3px solid #dfe5df;border-top-color:#1f6b47;animation:spin .9s linear infinite}
-h1{margin:0 0 10px;font-size:22px;font-weight:600;letter-spacing:-.01em}
-p{margin:0;color:#5b615c;font-size:14px;line-height:1.5}
-pre{margin:18px 0;padding:14px 16px;border-radius:10px;background:#fff;border:1px solid #e2e4df;color:#333834;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;text-align:left;white-space:pre-wrap;word-break:break-word;max-height:45vh;overflow:auto;-webkit-user-select:text;user-select:text}
-h1,pre,p{-webkit-user-select:text;user-select:text}
-@keyframes spin{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion: reduce){.mark{animation:none}}
-</style></head><body>`;
-
-function splashUrl() {
-  return pageUrl(
-    PAGE_HEAD +
-      `<div class="wrap" role="status" aria-live="polite"><div class="mark" aria-hidden="true"></div><h1>Life OS</h1><p>Starting up…</p></div></body></html>`
-  );
-}
-
-function errorPageUrl(title, message, hint) {
-  return pageUrl(
-    PAGE_HEAD +
-      `<div class="wrap" role="alert"><h1>${esc(title)}</h1><pre>${esc(message)}</pre><p>${esc(hint)}</p></div></body></html>`
-  );
 }
 
 // ---------- server helpers ----------
@@ -154,7 +123,7 @@ function startServer(repoRoot, nodeBin) {
     PORT: String(PORT),
     HOST: '127.0.0.1',
     LIFE_OS_PARENT_PID: String(process.pid),
-    DATA_DIR: path.join(app.getPath('userData'), 'data'),
+    DATA_DIR: dataFolder(),
   };
 
   let entry;
@@ -184,18 +153,16 @@ function startServer(repoRoot, nodeBin) {
   }
   serverProcess = child;
 
-  if (child.stdout) {
-    child.stdout.on('data', (chunk) => {
-      for (const line of chunk.toString().split('\n')) if (line.trim()) log('server:', line.trim());
-    });
-  }
-  if (child.stderr) {
-    child.stderr.on('data', (chunk) => {
-      const text = chunk.toString();
-      errorTail = (errorTail + text).slice(-1500);
-      for (const line of text.split('\n')) if (line.trim()) log('server error:', line.trim());
-    });
-  }
+  const forward = (chunk, isError) => {
+    const text = chunk.toString();
+    if (isError) errorTail = (errorTail + text).slice(-1500);
+    for (const line of text.split('\n')) {
+      if (line.trim()) log(isError ? 'server error:' : 'server:', line.trim());
+    }
+  };
+  if (child.stdout) child.stdout.on('data', (chunk) => forward(chunk, false));
+  if (child.stderr) child.stderr.on('data', (chunk) => forward(chunk, true));
+
   child.on('error', (err) => {
     serverFailed = true;
     errorTail = String((err && err.message) || err);
@@ -222,6 +189,18 @@ function loadPage(url) {
   } catch (err) {
     log('Could not load page:', String((err && err.message) || err));
   }
+}
+
+// Change the line of text on the splash page while startup work runs.
+function setSplashStatus(text) {
+  if (!win) return;
+  try {
+    const pending = win.webContents.executeJavaScript(
+      `(() => { const el = document.getElementById('status'); if (el) el.textContent = ${JSON.stringify(text)}; })()`,
+      true
+    );
+    if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+  } catch {}
 }
 
 function showErrorPage(err) {
@@ -331,7 +310,7 @@ function showRebuildNotice(repoRoot) {
 }
 
 function openFolder(sub) {
-  const dir = path.join(app.getPath('userData'), 'data', sub || '');
+  const dir = path.join(dataFolder(), sub || '');
   try {
     fs.mkdirSync(dir, { recursive: true });
   } catch {}
@@ -355,7 +334,7 @@ async function checkForUpdates() {
 
   updating = true;
   try {
-    const result = pullUpdates(repoRoot, nodeBin);
+    const result = await pullUpdates(repoRoot, nodeBin, { onLine: (line) => log('update:', line) });
     log('Manual update check:', result);
     if (result === 'skipped') {
       showInfo('Could not check for updates', 'Life OS could not pull the newest code. Check your internet connection and try again.');
@@ -423,7 +402,10 @@ async function openApp() {
     context = { repoRoot, builtCommit, nodeBin };
     log('Repo:', repoRoot || 'not found', '| Node:', nodeBin, '| Built from:', builtCommit || 'unknown');
 
-    const updateResult = pullUpdates(repoRoot, nodeBin);
+    const updateResult = await pullUpdates(repoRoot, nodeBin, {
+      onStep: (text) => setSplashStatus(text),
+      onLine: (line) => log('update:', line),
+    });
     log('Update check:', updateResult);
     if (quitting || !win) return;
 
@@ -433,6 +415,7 @@ async function openApp() {
       );
     }
 
+    setSplashStatus('Starting up…');
     startServer(repoRoot, nodeBin);
     const target = `http://127.0.0.1:${PORT}`;
     await waitForServer(target);
@@ -461,6 +444,7 @@ async function openApp() {
 }
 
 function fail(err) {
+  if (quitting) return;
   const message = String((err && err.message) || err);
   log('Could not start:', message.replace(/\n+/g, ' | '));
   if (showErrorPage(err)) return;
@@ -468,11 +452,34 @@ function fail(err) {
   app.quit();
 }
 
+// ---------- single copy ----------
+
+const ackFile = path.join(app.getPath('userData'), 'second-instance');
+const lockAskedAt = Date.now();
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
-  app.quit();
+  // Another copy holds the lock and should bring its window forward. If it does
+  // not answer (for example, an old copy with no window), say so before closing.
+  setTimeout(() => {
+    let answered = false;
+    try {
+      answered = Number(fs.readFileSync(ackFile, 'utf8').trim()) >= lockAskedAt - 50;
+    } catch {}
+    log(answered ? 'Another copy answered. This copy closes.' : 'Another copy did not answer.');
+    if (!answered) {
+      dialog.showErrorBox(
+        'Life OS is already open',
+        'Another copy of Life OS is open, but it did not show a window.\n\nQuit Life OS in the Dock or in Activity Monitor, then open Life OS again.'
+      );
+    }
+    app.quit();
+  }, 1200);
 } else {
   app.on('second-instance', () => {
+    try {
+      fs.mkdirSync(path.dirname(ackFile), { recursive: true });
+      fs.writeFileSync(ackFile, String(Date.now()));
+    } catch {}
     if (win) {
       if (win.isMinimized()) win.restore();
       win.focus();
