@@ -96,36 +96,41 @@ function installAndBuild(repoRoot, changed) {
       });
     }
     execFileSync('npm', ['run', 'build'], { cwd: repoRoot, env: childEnv(), stdio: 'inherit' });
+    return true;
   } catch {
     console.warn('Update install failed. Starting the current version.');
+    return false;
   }
 }
 
 // Pull the newest code from Git. Safe to skip when Git or the remote is missing.
+// Returns 'updated', 'current' (already newest), 'failed' (new code pulled but
+// the install or build failed), or 'skipped' (could not check).
 function pullUpdates(repoRoot) {
-  if (!repoRoot) return;
-  if (!run('git', ['remote', 'get-url', 'origin'], repoRoot)) return;
+  if (!repoRoot) return 'skipped';
+  if (!run('git', ['remote', 'get-url', 'origin'], repoRoot)) return 'skipped';
 
   const before = run('git', ['rev-parse', 'HEAD'], repoRoot);
-  if (!before) return;
+  if (!before) return 'skipped';
 
   console.log('Checking for updates...');
   try {
     execFileSync('git', ['pull', '--ff-only'], { cwd: repoRoot, env: childEnv(), stdio: 'inherit', timeout: GIT_TIMEOUT });
   } catch {
     console.warn('Could not update now. Starting the current version.');
-    return;
+    return 'skipped';
   }
 
   const after = run('git', ['rev-parse', 'HEAD'], repoRoot);
   if (!after || after === before) {
     console.log('Life OS is up to date.');
-    return;
+    return 'current';
   }
 
   console.log('New version found. Installing and building...');
   const changed = (run('git', ['diff', '--name-only', before, after], repoRoot) || '').split('\n').filter(Boolean);
-  installAndBuild(repoRoot, changed);
+  if (!installAndBuild(repoRoot, changed)) return 'failed';
+  return 'updated';
 }
 
 // True when the repo has a newer app window than the one built into the .app.
@@ -133,7 +138,18 @@ function needsRebuild(repoRoot, builtCommit) {
   if (!repoRoot || !builtCommit) return false;
   const changed = run(
     'git',
-    ['diff', '--name-only', builtCommit, 'HEAD', '--', 'desktop/main.cjs', 'desktop/updater.cjs', 'desktop/package.json'],
+    [
+      'diff',
+      '--name-only',
+      builtCommit,
+      'HEAD',
+      '--',
+      'desktop/main.cjs',
+      'desktop/updater.cjs',
+      'desktop/window-state.cjs',
+      'desktop/menu.cjs',
+      'desktop/package.json',
+    ],
     repoRoot
   );
   return !!changed;

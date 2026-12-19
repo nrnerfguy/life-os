@@ -24,6 +24,8 @@
     "files": [
       "main.cjs",
       "updater.cjs",
+      "window-state.cjs",
+      "menu.cjs",
       "package.json"
     ],
     "extraResources": [

@@ -289,19 +289,19 @@ export default function Progress() {
                       : null;
                   return (
                     <tr key={e.exercise}>
-                      <td>
+                      <td data-label="Exercise">
                         <strong>{e.exercise}</strong>
                       </td>
-                      <td>{e.best ? `${e.best} kg` : 'Bodyweight'}</td>
-                      <td>
+                      <td data-label="Best weight">{e.best ? `${e.best} kg` : 'Bodyweight'}</td>
+                      <td data-label="Last session">
                         {e.last
                           ? `${e.last.sets} × ${e.last.reps}${e.last.weight ? ` at ${e.last.weight} kg` : ''} on ${e.last.date.slice(5)}`
                           : '—'}
                       </td>
-                      <td className={change > 0 ? 'good' : ''}>
+                      <td data-label="Change" className={change > 0 ? 'good' : ''}>
                         {change === null ? '—' : `${change > 0 ? '+' : ''}${change} kg`}
                       </td>
-                      <td>{e.sessions}</td>
+                      <td data-label="Sessions">{e.sessions}</td>
                     </tr>
                   );
                 })}

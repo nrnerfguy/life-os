@@ -358,7 +358,7 @@ export default function Today({ initialDate, onDateChange }) {
                         className="btn soft small"
                         onClick={() => run(() => api.patch(`/tasks/${t.id}`, { date }))}
                       >
-                        Move to today
+                        {date === today ? 'Move to today' : 'Move to this day'}
                       </button>
                       <button
                         className="icon-btn"

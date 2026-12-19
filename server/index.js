@@ -12,6 +12,18 @@ const distDir = process.env.DIST_DIR || path.join(rootDir, 'dist');
 const PORT = Number(process.env.PORT || 3145);
 const HOST = process.env.HOST || '0.0.0.0';
 
+// When the desktop app starts this server, stop if the app is gone (for example after Force Quit).
+const parentPid = Number(process.env.LIFE_OS_PARENT_PID || 0);
+if (parentPid > 0) {
+  setInterval(() => {
+    try {
+      process.kill(parentPid, 0);
+    } catch {
+      process.exit(0);
+    }
+  }, 2000).unref();
+}
+
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
