@@ -1,13 +1,13 @@
 // Mac desktop wrapper. Starts the Life OS server with Node, then opens a window.
-// In the Git repo it runs the newest code from the repo.
-// The packaged app also pulls updates from the repo clone when it can find it.
+// The packaged app loads this file from the life-os folder (through bootstrap.cjs
+// and launcher.cjs), so updates from the repo change the window too.
 
 const { app, BrowserWindow, Menu, dialog, screen, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
-const { childEnv, findNode, findRepoRoot, pullUpdates, needsRebuild } = require('./updater.cjs');
+const { childEnv, findNode, findRepoRoot, pullUpdates, isShellChange } = require('./updater.cjs');
 const { MIN_WIDTH, MIN_HEIGHT, loadWindowState, saveWindowState } = require('./window-state.cjs');
 const { buildMenu } = require('./menu.cjs');
 const { splashUrl, errorPageUrl } = require('./pages.cjs');
@@ -25,7 +25,7 @@ let quitting = false;
 let starting = false;
 let updating = false;
 let errorTail = '';
-let context = { repoRoot: null, builtCommit: '', nodeBin: null };
+let context = { repoRoot: null, nodeBin: null };
 
 // ---------- data folder and log file ----------
 
@@ -302,11 +302,12 @@ function showInfo(message, detail) {
   else dialog.showMessageBox(options).catch(() => {});
 }
 
-function showRebuildNotice(repoRoot) {
-  showInfo(
-    'A newer app window is ready.',
-    `Rebuild Life OS.app once, then replace the copy in Applications:\n\ncd ${repoRoot}/desktop && npm run dist`
-  );
+// Start the app again so changed window files load on the next launch.
+function restartForWindowUpdate() {
+  log('Window files changed. Restarting with the new version.');
+  quitting = true;
+  if (app.relaunch) app.relaunch();
+  app.quit();
 }
 
 function openFolder(sub) {
@@ -319,7 +320,7 @@ function openFolder(sub) {
 
 async function checkForUpdates() {
   if (updating) return;
-  const { repoRoot, builtCommit, nodeBin } = context;
+  const { repoRoot, nodeBin } = context;
   if (starting) {
     showInfo('Life OS is still starting', 'Try again in a moment.');
     return;
@@ -333,9 +334,16 @@ async function checkForUpdates() {
   }
 
   updating = true;
+  let shellUpdated = false;
   try {
-    const result = await pullUpdates(repoRoot, nodeBin, { onLine: (line) => log('update:', line) });
+    const result = await pullUpdates(repoRoot, nodeBin, {
+      onLine: (line) => log('update:', line),
+      onChanged: (files) => {
+        shellUpdated = isShellChange(files);
+      },
+    });
     log('Manual update check:', result);
+    if (quitting || !win) return;
     if (result === 'skipped') {
       showInfo('Could not check for updates', 'Life OS could not pull the newest code. Check your internet connection and try again.');
       return;
@@ -349,6 +357,11 @@ async function checkForUpdates() {
       return;
     }
 
+    if (shellUpdated) {
+      restartForWindowUpdate();
+      return;
+    }
+
     // New code is ready. Start the server again and reload the window so it runs now.
     await stopServer();
     errorTail = '';
@@ -358,7 +371,6 @@ async function checkForUpdates() {
     if (quitting || !win) return;
     log('Update ready. Loading', target);
     loadPage(target);
-    if (needsRebuild(repoRoot, builtCommit)) showRebuildNotice(repoRoot);
   } catch (err) {
     fail(err);
   } finally {
@@ -388,7 +400,7 @@ async function openApp() {
     await onceLoaded(splash, 1500);
     if (quitting || !win) return;
 
-    const { repoRoot, builtCommit } = findRepoRoot({
+    const { repoRoot } = findRepoRoot({
       packaged: isPackaged,
       resourcesPath: process.resourcesPath,
       appDir: path.join(__dirname, '..'),
@@ -399,15 +411,25 @@ async function openApp() {
       throw new Error('Life OS needs Node.js. Install the LTS version from nodejs.org, then open Life OS again.');
     }
 
-    context = { repoRoot, builtCommit, nodeBin };
-    log('Repo:', repoRoot || 'not found', '| Node:', nodeBin, '| Built from:', builtCommit || 'unknown');
+    context = { repoRoot, nodeBin };
+    log('Repo:', repoRoot || 'not found', '| Node:', nodeBin);
 
+    let shellUpdated = false;
     const updateResult = await pullUpdates(repoRoot, nodeBin, {
       onStep: (text) => setSplashStatus(text),
       onLine: (line) => log('update:', line),
+      onChanged: (files) => {
+        shellUpdated = isShellChange(files);
+      },
     });
     log('Update check:', updateResult);
     if (quitting || !win) return;
+
+    if (shellUpdated) {
+      setSplashStatus('Restarting with the new version…');
+      restartForWindowUpdate();
+      return;
+    }
 
     if (repoRoot && !fs.existsSync(path.join(repoRoot, 'dist', 'index.html'))) {
       throw new Error(
@@ -421,7 +443,7 @@ async function openApp() {
     await waitForServer(target);
     if (quitting || !win) return;
 
-    if (!isPackaged && process.platform === 'darwin' && app.dock && repoRoot) {
+    if (process.platform === 'darwin' && app.dock && repoRoot) {
       const icon = path.join(repoRoot, 'desktop', 'build', 'icon.png');
       if (fs.existsSync(icon)) app.dock.setIcon(icon);
     }
@@ -429,7 +451,6 @@ async function openApp() {
     log('Server is ready. Loading', target);
     loadPage(target);
 
-    if (isPackaged && repoRoot && needsRebuild(repoRoot, builtCommit)) showRebuildNotice(repoRoot);
     if (updateResult === 'failed') {
       showInfo(
         'The update did not finish',

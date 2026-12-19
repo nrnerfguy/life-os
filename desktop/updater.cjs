@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFile, execFileSync, spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 
 const NODE_DIRS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 const GIT_TIMEOUT = 15000;
@@ -23,17 +23,6 @@ function childEnv(extraDirs = []) {
 
 function nodeDirs(nodeBin) {
   return nodeBin ? [path.dirname(nodeBin)] : [];
-}
-
-// Short sync command, used by needsRebuild.
-function run(bin, args, cwd, extraDirs = []) {
-  try {
-    return execFileSync(bin, args, { cwd, env: childEnv(extraDirs), stdio: 'pipe', timeout: GIT_TIMEOUT })
-      .toString()
-      .trim();
-  } catch {
-    return null;
-  }
 }
 
 // Short async command; resolves to trimmed stdout, or null when it fails.
@@ -116,7 +105,8 @@ function findNode() {
 
 function isRepo(dir) {
   return (
-    !!dir &&
+    typeof dir === 'string' &&
+    dir.length > 0 &&
     fs.existsSync(path.join(dir, 'server', 'index.js')) &&
     fs.existsSync(path.join(dir, 'package.json'))
   );
@@ -136,16 +126,16 @@ function findRepoRoot({ packaged, resourcesPath, appDir }) {
   const buildInfo = packaged ? readBuildInfo(resourcesPath) : null;
   const candidates = [];
   if (process.env.LIFE_OS_REPO) candidates.push(process.env.LIFE_OS_REPO);
-  if (buildInfo && buildInfo.repoRoot) candidates.push(buildInfo.repoRoot);
+  if (buildInfo && typeof buildInfo.repoRoot === 'string' && buildInfo.repoRoot) {
+    candidates.push(buildInfo.repoRoot);
+  }
   if (!packaged && appDir) candidates.push(appDir);
   candidates.push(
     path.join(home, 'Documents', 'life-os'),
     path.join(home, 'life-os'),
     path.join(home, 'Desktop', 'life-os')
   );
-  const repoRoot = candidates.find(isRepo) || null;
-  const builtCommit = repoRoot && buildInfo && buildInfo.repoRoot === repoRoot ? buildInfo.commit || '' : '';
-  return { repoRoot, builtCommit };
+  return { repoRoot: candidates.find(isRepo) || null };
 }
 
 // onStep(text): short status for the window. onLine(line): command output for the log.
@@ -185,11 +175,12 @@ async function ensureBuilt(repoRoot, extraDirs, onStep, onLine) {
 }
 
 // Pull the newest code from Git. Safe to skip when Git or the remote is missing.
+// onChanged(files) runs when a pull changed files and they installed and built.
 // Returns 'updated' (new code, or missing files rebuilt, is ready), 'current'
 // (already newest), 'failed' (new code pulled but the install or build failed),
 // or 'skipped' (could not check).
 async function pullUpdates(repoRoot, nodeBin, options = {}) {
-  const { onStep, onLine } = options;
+  const { onStep, onLine, onChanged } = options;
   if (!repoRoot) return 'skipped';
   const extra = nodeDirs(nodeBin);
   if (!(await runAsync('git', ['remote', 'get-url', 'origin'], repoRoot, extra))) {
@@ -220,31 +211,22 @@ async function pullUpdates(repoRoot, nodeBin, options = {}) {
     .split('\n')
     .filter(Boolean);
   if (!(await installAndBuild(repoRoot, changed, extra, onStep, onLine))) return 'failed';
+  if (onChanged) onChanged(changed);
   return 'updated';
 }
 
-// True when the repo has a newer app window than the one built into the .app.
-function needsRebuild(repoRoot, builtCommit) {
-  if (!repoRoot || !builtCommit) return false;
-  const changed = run(
-    'git',
-    [
-      'diff',
-      '--name-only',
-      builtCommit,
-      'HEAD',
-      '--',
-      'desktop/main.cjs',
-      'desktop/pages.cjs',
-      'desktop/updater.cjs',
-      'desktop/window-state.cjs',
-      'desktop/menu.cjs',
-      'desktop/afterPack.cjs',
-      'desktop/package.json',
-    ],
-    repoRoot
-  );
-  return !!changed;
+// Files under desktop/ that the running window loads from the repo.
+const SHELL_FILES = [
+  'desktop/main.cjs',
+  'desktop/pages.cjs',
+  'desktop/updater.cjs',
+  'desktop/window-state.cjs',
+  'desktop/menu.cjs',
+];
+
+// True when a pull changed window files, so the app should start again to use them.
+function isShellChange(files) {
+  return (files || []).some((file) => SHELL_FILES.includes(file));
 }
 
-module.exports = { shellPath, childEnv, findNode, findRepoRoot, pullUpdates, needsRebuild };
+module.exports = { shellPath, childEnv, findNode, findRepoRoot, pullUpdates, isShellChange };

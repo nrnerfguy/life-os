@@ -90,9 +90,11 @@ export default function Settings() {
         <h2>Updates</h2>
         <p className="muted">
           Life OS checks for a new version from Git each time it opens. When a new version exists,
-          it installs the changes and rebuilds before the window opens. In the Mac app, use{' '}
-          <strong>Check for Updates…</strong> in the Life OS menu to check at any time. The{' '}
-          <code>start-life-os.command</code> file also pulls the latest version before it starts.
+          it installs the changes and rebuilds before the window opens. The Mac app runs its window
+          files from the <code>life-os</code> folder too, so updates arrive without rebuilding or
+          replacing the app. Use <strong>Check for Updates…</strong> in the Life OS menu to check at
+          any time. The <code>start-life-os.command</code> file also pulls the latest version before
+          it starts.
         </p>
       </section>
 
