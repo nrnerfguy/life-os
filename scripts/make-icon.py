@@ -21,7 +21,8 @@ GREEN_TOP = (0x72, 0xDC, 0xAC)
 GREEN_BOT = (0x2B, 0x8C, 0x62)
 CHECK = (0xF7, 0xF7, 0xF4)
 
-# Shapes in a 1024 x 1024 space.
+# Shapes in a 1024 x 1024 space. The tile, ring, green arc and check mark
+# match the sidebar mark in src/App.jsx and public/favicon.svg.
 BODY = (512.0, 512.0, 412.0, 412.0, 186.0)  # center x, center y, half width, half height, corner radius
 RING = (512.0, 512.0, 238.0, 38.0)  # center x, center y, radius, half stroke width
 RING_START = -90.0  # arc starts at the top and goes clockwise to the left (180)

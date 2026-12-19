@@ -131,30 +131,45 @@ code {
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding: 0 12px;
   font-family: var(--font-display);
-  font-size: 1.55rem;
+  font-size: 1.5rem;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--ink);
 }
 
 .brand-mark {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  border: 2px solid var(--ink);
-  display: grid;
-  place-items: center;
+  display: block;
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
 }
 
-.brand-mark span {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--green);
+.brand-tile {
+  fill: var(--ink);
+}
+
+.brand-track {
+  fill: none;
+  stroke: #2c4036;
+  stroke-width: 2.6;
+}
+
+.brand-arc {
+  fill: none;
+  stroke: var(--green-bright);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
+
+.brand-check {
+  fill: none;
+  stroke: #f7f7f4;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .nav {
