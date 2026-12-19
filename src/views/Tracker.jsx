@@ -108,6 +108,9 @@ export default function Tracker() {
   const tipTimerRef = useRef(null);
   const tipHoverRef = useRef(false);
   const noteTipOpen = Boolean(noteTip);
+  const [popped, setPopped] = useState('');
+  const popRef = useRef(null);
+  const popTimerRef = useRef(null);
 
   const [range, setRange] = useState(30);
   const [progress, setProgress] = useState(null);
@@ -182,6 +185,21 @@ export default function Tracker() {
     if (newlyComplete) celebrate();
   }, [data, celebrate]);
 
+  // Pop a habit cell once the new tick arrives. Loads and month changes stay still.
+  useEffect(() => {
+    if (!data || !popRef.current) return;
+    const [date, habit] = popRef.current.split('|');
+    if (data.month !== date.slice(0, 7)) {
+      popRef.current = null;
+      return;
+    }
+    if (!data.done[date]?.includes(habit)) return;
+    popRef.current = null;
+    setPopped(`${date}|${habit}`);
+    clearTimeout(popTimerRef.current);
+    popTimerRef.current = setTimeout(() => setPopped(''), 520);
+  }, [data]);
+
   // Hide the note popover when the page or grid moves, or on a press outside it.
   // Scrolling inside the popover itself does not close it.
   useEffect(() => {
@@ -206,7 +224,13 @@ export default function Tracker() {
     };
   }, [noteTipOpen]);
 
-  useEffect(() => () => clearTipTimer(), []);
+  useEffect(
+    () => () => {
+      clearTipTimer();
+      clearTimeout(popTimerRef.current);
+    },
+    []
+  );
 
   const doneLookup = useMemo(() => {
     if (!data) return new Map();
@@ -320,10 +344,15 @@ export default function Tracker() {
   async function toggle(date, key) {
     setError('');
     setBusy(`${date}|${key}`);
+    const cellKey = `${date}|${key}`;
+    const turningOn = !doneLookup.get(date)?.has(key);
+    if (turningOn) popRef.current = cellKey;
+    else if (popRef.current === cellKey) popRef.current = null;
     try {
       await api.post('/tracker/toggle', { date, habit: key });
       setVersion((v) => v + 1);
     } catch (err) {
+      if (popRef.current === cellKey) popRef.current = null;
       setError(err.message);
     } finally {
       setBusy('');
@@ -611,7 +640,9 @@ export default function Tracker() {
                             <td key={date} className={`t-cell-wrap ${tdClass}`}>
                               <button
                                 type="button"
-                                className={`t-cell ${isDone ? 'on' : ''}`}
+                                className={`t-cell ${isDone ? 'on' : ''} ${
+                                  popped === `${date}|${habit.key}` ? 'pop' : ''
+                                }`}
                                 disabled={future || busy === `${date}|${habit.key}`}
                                 onClick={() => toggle(date, habit.key)}
                                 aria-pressed={isDone}

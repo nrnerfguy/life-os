@@ -75,6 +75,7 @@ function LineChart({ points }) {
       {points.length > 1 && (
         <polyline
           points={line}
+          pathLength="1"
           fill="none"
           stroke="var(--green)"
           strokeWidth="2.5"
@@ -380,7 +381,9 @@ export default function Workouts({ goTo }) {
     setSaveError('');
     setFlash('');
     if (formRef.current && typeof formRef.current.scrollIntoView === 'function') {
-      formRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const reduce =
+        window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      formRef.current.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
     }
   }
 
@@ -652,7 +655,7 @@ export default function Workouts({ goTo }) {
             {points.length === 0 ? (
               <p className="empty">No weights to chart for this exercise yet.</p>
             ) : (
-              <div className="trend">
+              <div className="trend" key={progressExercise}>
                 <div className="row wrap trend-stats">
                   <div className="stat inline">
                     <span className="stat-num">{latest.weight} lbs</span>

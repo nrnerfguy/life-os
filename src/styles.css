@@ -14,6 +14,8 @@
   --radius: 18px;
   --font-ui: 'Figtree Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-display: 'Fraunces Variable', 'Iowan Old Style', Georgia, serif;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-soft: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 * {
@@ -91,6 +93,7 @@ p {
   padding: 12px 16px;
   border-radius: 12px;
   font-size: 0.92rem;
+  animation: alert-in 0.28s var(--ease-out) backwards;
 }
 
 .alert.success {
@@ -110,6 +113,114 @@ code {
 
 a {
   color: var(--green-deep);
+}
+
+/* ---------- motion ---------- */
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+@keyframes alert-in {
+  from {
+    opacity: 0;
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes row-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes picker-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+
+@keyframes pop-scale {
+  0% {
+    transform: scale(var(--pop-from, 0.8));
+  }
+  55% {
+    transform: scale(var(--pop-peak, 1.12));
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes ring-draw {
+  from {
+    stroke-dashoffset: var(--ring-start, 314.16);
+  }
+}
+
+@keyframes done-flash {
+  from {
+    background: rgba(31, 107, 71, 0.11);
+  }
+  to {
+    background: transparent;
+  }
+}
+
+@keyframes bar-grow {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+@keyframes fill-grow {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes line-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+@keyframes dot-in {
+  from {
+    opacity: 0;
+    transform: scale(0);
+  }
+}
+
+@keyframes tip-in-above {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-100% + 5px)) scale(0.97);
+  }
+}
+
+@keyframes tip-in-below {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -5px) scale(0.97);
+  }
+}
+
+@keyframes brand-arc-draw {
+  from {
+    stroke-dashoffset: 42;
+  }
+}
+
+@keyframes brand-check-draw {
+  from {
+    stroke-dashoffset: 12;
+  }
 }
 
 /* ---------- shell ---------- */
@@ -167,6 +278,8 @@ a {
   stroke: var(--green-bright);
   stroke-width: 2.6;
   stroke-linecap: round;
+  stroke-dasharray: 42;
+  animation: brand-arc-draw 0.9s var(--ease-out) backwards;
 }
 
 .brand-check {
@@ -175,6 +288,8 @@ a {
   stroke-width: 2.1;
   stroke-linecap: round;
   stroke-linejoin: round;
+  stroke-dasharray: 12;
+  animation: brand-check-draw 0.45s 0.5s var(--ease-out) backwards;
 }
 
 .nav {
@@ -198,7 +313,13 @@ a {
   border-radius: 12px;
   padding: 12px 14px;
   text-align: left;
-  transition: background 0.15s, color 0.15s;
+  transition: background 0.2s var(--ease-soft), color 0.2s var(--ease-soft),
+    transform 0.2s var(--ease-out);
+}
+
+.nav-btn svg,
+.tab-btn svg {
+  transition: transform 0.2s var(--ease-out);
 }
 
 .nav-btn:hover {
@@ -206,9 +327,25 @@ a {
   background: #f2f3f0;
 }
 
+.nav-btn:not(.active):hover {
+  transform: translateX(2px);
+}
+
+.nav-btn:not(.active):active,
+.tab-btn:active {
+  transform: scale(0.97);
+}
+
 .nav-btn.active {
   color: #ffffff;
   background: var(--ink);
+}
+
+.nav-btn.active svg,
+.tab-btn.active svg {
+  --pop-from: 0.78;
+  --pop-peak: 1.08;
+  animation: pop-scale 0.4s var(--ease-out);
 }
 
 .nav-btn:focus-visible,
@@ -245,6 +382,27 @@ a {
   display: flex;
   flex-direction: column;
   gap: 24px;
+}
+
+.view > :not(.t-note-tip, .confetti, .skeleton, .sk-grid, .view) {
+  animation: rise-in 0.45s var(--ease-out) backwards;
+  animation-delay: var(--rise-delay, 0ms);
+}
+
+.view > :nth-child(2) {
+  --rise-delay: 45ms;
+}
+
+.view > :nth-child(3) {
+  --rise-delay: 90ms;
+}
+
+.view > :nth-child(4) {
+  --rise-delay: 125ms;
+}
+
+.view > :nth-child(n + 5) {
+  --rise-delay: 155ms;
 }
 
 .view-head {
@@ -345,7 +503,8 @@ a {
 .ring-fill {
   stroke: var(--green-bright);
   stroke-linecap: round;
-  transition: stroke-dashoffset 0.7s cubic-bezier(0.2, 0.7, 0.2, 1);
+  transition: stroke-dashoffset 0.7s var(--ease-out);
+  animation: ring-draw 0.9s var(--ease-out) backwards;
 }
 
 .ring-label {
@@ -421,11 +580,16 @@ a {
   font-weight: 600;
   cursor: pointer;
   min-height: 36px;
-  transition: background 0.15s;
+  transition: background 0.18s var(--ease-soft), transform 0.15s var(--ease-out);
 }
 
 .hero-btn:hover {
   background: rgba(255, 255, 255, 0.16);
+  transform: translateY(-1px);
+}
+
+.hero-btn:active {
+  transform: translateY(1px);
 }
 
 .hero-btn:focus-visible {
@@ -510,6 +674,22 @@ a {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.stat-row > .stat {
+  animation: rise-in 0.45s var(--ease-out) backwards;
+}
+
+.stat-row > .stat:nth-child(2) {
+  animation-delay: 55ms;
+}
+
+.stat-row > .stat:nth-child(3) {
+  animation-delay: 100ms;
+}
+
+.stat-row > .stat:nth-child(4) {
+  animation-delay: 145ms;
 }
 
 .stat-num {
@@ -647,11 +827,16 @@ select {
   cursor: pointer;
   white-space: nowrap;
   text-decoration: none;
-  transition: background 0.15s, border-color 0.15s, transform 0.06s;
+  transition: background 0.18s var(--ease-soft), border-color 0.18s var(--ease-soft),
+    color 0.18s var(--ease-soft), transform 0.14s var(--ease-out), box-shadow 0.18s var(--ease-soft);
+}
+
+.btn:hover:not(:disabled) {
+  transform: translateY(-1px);
 }
 
 .btn:active:not(:disabled) {
-  transform: translateY(1px);
+  transform: translateY(1px) scale(0.985);
 }
 
 .btn:focus-visible,
@@ -718,11 +903,14 @@ a:focus-visible,
   flex: none;
   display: grid;
   place-items: center;
+  transition: background 0.18s var(--ease-soft), color 0.18s var(--ease-soft),
+    transform 0.22s var(--ease-out);
 }
 
 .icon-btn:hover:not(:disabled) {
   color: var(--danger);
   background: #fbeeec;
+  transform: rotate(90deg);
 }
 
 .row {
@@ -782,6 +970,30 @@ a:focus-visible,
   flex-shrink: 0;
   padding: 0;
   cursor: pointer;
+  transition: transform 0.15s var(--ease-out);
+}
+
+.check input:active {
+  transform: scale(0.88);
+}
+
+.list-item .check span {
+  transition: color 0.25s var(--ease-soft);
+}
+
+.todo-list {
+  animation: rise-in 0.4s var(--ease-out) backwards;
+}
+
+.todo-list .list-item.just-done {
+  animation: done-flash 0.7s var(--ease-out);
+  border-radius: 10px;
+}
+
+.todo-list .list-item.just-done .check input {
+  --pop-from: 0.8;
+  --pop-peak: 1.18;
+  animation: pop-scale 0.4s var(--ease-out);
 }
 
 .empty {
@@ -939,6 +1151,16 @@ a:focus-visible,
   cursor: pointer;
   font: inherit;
   color: var(--muted);
+  transition: background 0.18s var(--ease-soft), box-shadow 0.2s var(--ease-soft),
+    transform 0.15s var(--ease-out);
+}
+
+.t-day:not(:disabled):hover {
+  background: rgba(31, 107, 71, 0.07);
+}
+
+.t-day:not(:disabled):active {
+  transform: scale(0.96);
 }
 
 .t-day:disabled {
@@ -1063,17 +1285,32 @@ a:focus-visible,
   line-height: 1;
   padding: 0;
   cursor: pointer;
-  transition: background 0.12s, border-color 0.12s;
+  transition: background 0.16s var(--ease-soft), border-color 0.16s var(--ease-soft),
+    transform 0.14s var(--ease-out);
 }
 
 .t-cell:hover:not(:disabled):not(.static):not(.on) {
   background: #eef0ec;
 }
 
+.t-cell:hover:not(:disabled):not(.static) {
+  transform: scale(1.08);
+}
+
+.t-cell:active:not(:disabled):not(.static) {
+  transform: scale(0.9);
+}
+
 .t-cell.on {
   background: var(--green-soft);
   border-color: rgba(31, 107, 71, 0.26);
   color: var(--green-deep);
+}
+
+.t-cell.pop {
+  --pop-from: 0.72;
+  --pop-peak: 1.14;
+  animation: pop-scale 0.34s var(--ease-out);
 }
 
 .t-cell:disabled {
@@ -1105,6 +1342,7 @@ a:focus-visible,
   display: flex;
   flex-direction: column;
   gap: 12px;
+  animation: rise-in 0.28s var(--ease-out) backwards;
 }
 
 .plan-editor-head {
@@ -1195,7 +1433,8 @@ a:focus-visible,
   color: var(--green-deep);
   opacity: 0.72;
   cursor: pointer;
-  transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+  transition: background 0.16s var(--ease-soft), border-color 0.16s var(--ease-soft),
+    opacity 0.16s var(--ease-soft), transform 0.16s var(--ease-out);
 }
 
 .t-note-btn svg {
@@ -1209,6 +1448,7 @@ a:focus-visible,
   opacity: 1;
   background: var(--green-soft);
   border-color: rgba(31, 107, 71, 0.22);
+  transform: scale(1.08);
 }
 
 .t-note-btn:focus-visible {
@@ -1221,16 +1461,20 @@ a:focus-visible,
   z-index: 70;
   width: max-content;
   transform: translate(-50%, -100%);
+  transform-origin: 50% 100%;
   background: var(--ink);
   color: #f1f4f1;
   border-radius: 12px;
   box-shadow: 0 14px 34px rgba(17, 19, 17, 0.3);
   pointer-events: auto;
   text-align: left;
+  animation: tip-in-above 0.18s var(--ease-out) backwards;
 }
 
 .t-note-tip.below {
   transform: translate(-50%, 0);
+  transform-origin: 50% 0;
+  animation-name: tip-in-below;
 }
 
 .t-note-tip::after {
@@ -1328,18 +1572,27 @@ a:focus-visible,
   font-size: 0.87rem;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s, border-color 0.15s;
+  transition: background 0.18s var(--ease-soft), color 0.18s var(--ease-soft),
+    border-color 0.18s var(--ease-soft), transform 0.14s var(--ease-out);
 }
 
 .rating-btn:hover {
   border-color: var(--green);
   color: var(--green);
+  transform: translateY(-1px);
+}
+
+.rating-btn:active {
+  transform: scale(0.94);
 }
 
 .rating-btn.on {
   background: var(--green);
   border-color: var(--green);
   color: #ffffff;
+  --pop-from: 0.9;
+  --pop-peak: 1.06;
+  animation: pop-scale 0.32s var(--ease-out);
 }
 
 .rating-label {
@@ -1386,6 +1639,8 @@ a:focus-visible,
   font-size: 0.85rem;
   color: var(--muted);
   cursor: pointer;
+  transition: background 0.2s var(--ease-soft), color 0.2s var(--ease-soft),
+    box-shadow 0.2s var(--ease-soft);
 }
 
 .segmented button.on {
@@ -1419,6 +1674,9 @@ a:focus-visible,
   min-height: 3px;
   border-radius: 3px 3px 0 0;
   background: #e8eae5;
+  transform-origin: bottom;
+  animation: bar-grow 0.6s var(--ease-out) backwards;
+  transition: height 0.5s var(--ease-out), background 0.25s var(--ease-soft);
 }
 
 .bar-axis {
@@ -1479,7 +1737,9 @@ a:focus-visible,
   height: 100%;
   background: var(--green);
   border-radius: 999px;
-  transition: width 0.4s ease;
+  transform-origin: left;
+  animation: fill-grow 0.65s var(--ease-out) backwards;
+  transition: width 0.6s var(--ease-out);
 }
 
 .consistency-num {
@@ -1517,6 +1777,7 @@ a:focus-visible,
   grid-template-columns: minmax(0, 2.2fr) minmax(0, 0.9fr) minmax(0, 0.8fr) auto;
   gap: 8px 12px;
   align-items: end;
+  animation: row-in 0.3s var(--ease-out) backwards;
 }
 
 .lift-remove-btn {
@@ -1553,11 +1814,14 @@ a:focus-visible,
   display: grid;
   place-items: center;
   cursor: pointer;
+  transition: background 0.15s var(--ease-soft), color 0.15s var(--ease-soft),
+    transform 0.18s var(--ease-out);
 }
 
 .picker-clear:hover {
   background: #eef0ec;
   color: var(--ink);
+  transform: scale(1.08);
 }
 
 .picker-list {
@@ -1575,6 +1839,8 @@ a:focus-visible,
   box-shadow: 0 14px 34px rgba(17, 19, 17, 0.14);
   max-height: 228px;
   overflow-y: auto;
+  transform-origin: top center;
+  animation: picker-in 0.16s var(--ease-out) backwards;
 }
 
 .picker-option {
@@ -1588,6 +1854,7 @@ a:focus-visible,
   font-weight: 500;
   color: var(--text);
   cursor: pointer;
+  transition: background 0.12s var(--ease-soft), color 0.12s var(--ease-soft);
 }
 
 .picker-option.active {
@@ -1634,6 +1901,7 @@ a:focus-visible,
   display: flex;
   flex-direction: column;
   gap: 16px;
+  animation: rise-in 0.35s var(--ease-out) backwards;
 }
 
 .trend-stats {
@@ -1658,6 +1926,20 @@ a:focus-visible,
   fill: #ffffff;
   stroke: var(--green);
   stroke-width: 2.5;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 0.15s var(--ease-out);
+  animation: dot-in 0.4s 0.12s var(--ease-out) backwards;
+}
+
+.line-chart circle:hover {
+  transform: scale(1.35);
+}
+
+.line-chart polyline {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: line-draw 0.85s var(--ease-out) backwards;
 }
 
 .day-table td,
@@ -1668,6 +1950,10 @@ a:focus-visible,
 .day-table .cell-action {
   text-align: right;
   padding-right: 0;
+}
+
+.day-table tbody tr {
+  animation: row-in 0.3s var(--ease-out) backwards;
 }
 
 /* ---------- recipes ---------- */
@@ -1697,12 +1983,20 @@ a:focus-visible,
   cursor: pointer;
   font: inherit;
   color: var(--text);
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition: border-color 0.18s var(--ease-soft), box-shadow 0.18s var(--ease-soft),
+    transform 0.2s var(--ease-out);
   width: 100%;
+  animation: rise-in 0.4s var(--ease-out) backwards;
 }
 
 .recipe-index:hover {
   border-color: #cfd4cd;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(17, 19, 17, 0.06);
+}
+
+.recipe-index:active {
+  transform: scale(0.99);
 }
 
 .recipe-index.active {
@@ -1770,6 +2064,7 @@ a:focus-visible,
 
 .recipe-page {
   gap: 18px;
+  animation: rise-in 0.35s var(--ease-out) backwards;
 }
 
 .recipe-page-head {
@@ -2229,7 +2524,9 @@ a:focus-visible,
   *::before,
   *::after {
     animation-duration: 0.001ms !important;
+    animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+    transition-delay: 0s !important;
   }
 }

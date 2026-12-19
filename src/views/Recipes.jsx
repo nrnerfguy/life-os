@@ -200,7 +200,7 @@ export default function Recipes() {
               <p>Pick a recipe on the left, or paste a new link above to add one.</p>
             </div>
           ) : (
-            <article className="card recipe-page">
+            <article className="card recipe-page" key={selected.id}>
               <div className="recipe-page-head">
                 <div>
                   <span className="eyebrow">{selected.site_name || 'Recipe'}</span>

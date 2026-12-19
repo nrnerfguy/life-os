@@ -26,6 +26,7 @@ function DayRing({ pct, done, total }) {
           strokeDasharray={C}
           strokeDashoffset={C * (1 - pct / 100)}
           transform="rotate(-90 60 60)"
+          style={{ '--ring-start': C }}
         />
       </svg>
       <div className="ring-label">
@@ -55,6 +56,8 @@ export default function Today({ goTo }) {
   const [confetti, celebrate] = useConfetti();
   const loadId = useRef(0);
   const completeRef = useRef(null);
+  const [popSlot, setPopSlot] = useState(null);
+  const popTimer = useRef(null);
 
   const load = useCallback(
     async (quiet = false) => {
@@ -78,6 +81,8 @@ export default function Today({ goTo }) {
     load();
   }, [load]);
 
+  useEffect(() => () => clearTimeout(popTimer.current), []);
+
   // Looking for a photo again lets the reminder hide by itself after the Shortcut saves one.
   useEffect(() => {
     const timer = setInterval(() => load(true), 60000);
@@ -100,9 +105,16 @@ export default function Today({ goTo }) {
   async function togglePlanItem(slot) {
     setActionError('');
     setBusySlot(slot);
+    const item = data?.plan.find((entry) => entry.slot === slot);
+    const turningOn = Boolean(item && !item.done);
     try {
       await api.post('/tracker/toggle', { date: today, habit: `complete_${slot}` });
       await load(true);
+      if (turningOn) {
+        setPopSlot(slot);
+        clearTimeout(popTimer.current);
+        popTimer.current = setTimeout(() => setPopSlot(null), 700);
+      }
     } catch (err) {
       setActionError(err.message);
     } finally {
@@ -221,7 +233,12 @@ export default function Today({ goTo }) {
         ) : (
           <ul className="list todo-list">
             {planItems.map((item) => (
-              <li key={item.slot} className={`list-item ${item.done ? 'done' : ''}`}>
+              <li
+                key={item.slot}
+                className={`list-item ${item.done ? 'done' : ''} ${
+                  popSlot === item.slot ? 'just-done' : ''
+                }`}
+              >
                 <label className="check">
                   <input
                     type="checkbox"
