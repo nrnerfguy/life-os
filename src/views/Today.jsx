@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, localDate, formatLongDate } from '../api.js';
 import Loading from '../Loading.jsx';
 import ErrorCard from '../ErrorCard.jsx';
+import Confetti, { useConfetti } from '../Confetti.jsx';
 
 function greeting() {
   const h = new Date().getHours();
@@ -51,7 +52,9 @@ export default function Today({ goTo }) {
   const [checking, setChecking] = useState(false);
   const [busySlot, setBusySlot] = useState(null);
   const [actionError, setActionError] = useState('');
+  const [confetti, celebrate] = useConfetti();
   const loadId = useRef(0);
+  const completeRef = useRef(null);
 
   const load = useCallback(
     async (quiet = false) => {
@@ -85,6 +88,14 @@ export default function Today({ goTo }) {
       window.removeEventListener('focus', onFocus);
     };
   }, [load]);
+
+  // One little burst when today reaches 100%, even if the last tick came from a photo.
+  useEffect(() => {
+    if (!data || !data.total) return;
+    const complete = data.doneCount === data.total;
+    if (completeRef.current === false && complete) celebrate();
+    completeRef.current = complete;
+  }, [data, celebrate]);
 
   async function togglePlanItem(slot) {
     setActionError('');
@@ -226,6 +237,7 @@ export default function Today({ goTo }) {
           </ul>
         )}
       </section>
+      <Confetti burst={confetti} />
     </div>
   );
 }

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, localDate, formatShortDate } from '../api.js';
 import Loading from '../Loading.jsx';
 import ErrorCard from '../ErrorCard.jsx';
+import ExercisePicker from '../ExercisePicker.jsx';
 
 function formatDayOption(date, place) {
   const [y, m, d] = date.split('-').map(Number);
@@ -90,6 +91,8 @@ function LineChart({ points }) {
   );
 }
 
+const MAX_EXERCISES = 40;
+
 const CONNECT_STEPS = (
   <ol className="steps-list">
     <li>
@@ -117,13 +120,13 @@ export default function Workouts({ goTo }) {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState('');
-  const [form, setForm] = useState({
+  const nextEntryId = useRef(1);
+  const [form, setForm] = useState(() => ({
     date: localDate(),
     place: '',
-    exercise: '',
-    weight: '',
-    reps: '',
-  });
+    entries: [{ id: 0, exercise: '', weight: '', reps: '' }],
+  }));
+  const [focusRowId, setFocusRowId] = useState(-1);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [flash, setFlash] = useState('');
@@ -131,6 +134,12 @@ export default function Workouts({ goTo }) {
   const [progressExercise, setProgressExercise] = useState('');
   const formRef = useRef(null);
   const flashTimer = useRef(null);
+
+  function makeEntry() {
+    const entry = { id: nextEntryId.current, exercise: '', weight: '', reps: '' };
+    nextEntryId.current += 1;
+    return entry;
+  }
 
   async function load(quiet = false) {
     if (quiet) setSyncing(true);
@@ -256,13 +265,63 @@ export default function Workouts({ goTo }) {
   const best = points.reduce((top, point) => (point.weight > top ? point.weight : top), 0);
   const delta = latest && first ? Math.round((latest.weight - first.weight) * 10) / 10 : 0;
 
+  const isBlank = (entry) => !entry.exercise && !entry.weight && !entry.reps;
+  const isComplete = (entry) =>
+    !!entry.exercise &&
+    Number(entry.weight) > 0 &&
+    Number.isInteger(Number(entry.reps)) &&
+    Number(entry.reps) >= 1;
+  const filledEntries = form.entries.filter((entry) => !isBlank(entry));
+  const filledNames = filledEntries.map((entry) => entry.exercise.trim()).filter(Boolean);
+  const hasDuplicates = new Set(filledNames).size !== filledNames.length;
+  const entriesComplete = filledEntries.length > 0 && filledEntries.every(isComplete);
   const canSave =
     !saving &&
-    !!form.exercise &&
-    Number(form.weight) > 0 &&
-    Number.isInteger(Number(form.reps)) &&
-    Number(form.reps) >= 1 &&
+    entriesComplete &&
+    !hasDuplicates &&
     (rowForFormDate || form.place.trim().length > 0);
+
+  let formHint;
+  if (filledEntries.length === 0) {
+    formHint = rowForFormDate
+      ? 'Pick an exercise, then add weight and reps.'
+      : 'Pick an exercise and a place, then add weight and reps.';
+  } else if (hasDuplicates) {
+    formHint = 'Each exercise can only be used once for a day. Remove the duplicate row.';
+  } else if (!entriesComplete) {
+    formHint = 'Add a weight above 0 and whole reps for each exercise.';
+  } else if (!rowForFormDate && !form.place.trim()) {
+    formHint = 'Add a place for this day so Life OS can add the day row to Notion.';
+  } else if (filledEntries.length === 1) {
+    const only = filledEntries[0];
+    formHint = `Will write “${weightText(only.weight)}lbs - ${Number(only.reps)} reps” into the ${only.exercise} cell.`;
+  } else {
+    const shown = filledNames.slice(0, 2).join(', ');
+    formHint = `Will write ${filledNames.length} exercises into Notion: ${shown}${
+      filledNames.length > 2 ? ` and ${filledNames.length - 2} more` : ''
+    }.`;
+  }
+
+  function updateEntry(id, patch) {
+    setForm((current) => ({
+      ...current,
+      entries: current.entries.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)),
+    }));
+  }
+
+  function addEntry() {
+    if (form.entries.length >= MAX_EXERCISES) return;
+    const entry = makeEntry();
+    setFocusRowId(entry.id);
+    setForm((current) => ({ ...current, entries: [...current.entries, entry] }));
+  }
+
+  function removeEntry(id) {
+    setForm((current) => ({
+      ...current,
+      entries: current.entries.filter((entry) => entry.id !== id),
+    }));
+  }
 
   async function saveLift(e) {
     e.preventDefault();
@@ -270,23 +329,32 @@ export default function Workouts({ goTo }) {
     setSaving(true);
     setSaveError('');
     setFlash('');
+    const payload = filledEntries.map((entry) => ({
+      exercise: entry.exercise.trim(),
+      weight: Number(entry.weight),
+      reps: Number(entry.reps),
+    }));
     try {
-      const res = await api.put('/notion/cell', {
+      const res = await api.put('/notion/cells', {
         date: form.date,
         place: form.place.trim(),
-        exercise: form.exercise,
-        weight: Number(form.weight),
-        reps: Number(form.reps),
+        entries: payload,
       });
       setData(res);
       setViewDay(form.date);
+      const saved = res.updated?.entries || [];
+      const dayLabel = formatDayOption(form.date, '');
       setFlash(
-        `Saved ${res.updated.text} for ${form.exercise} on ${formatDayOption(form.date, '')} in Notion.`
+        saved.length === 1
+          ? `Saved ${saved[0].text} for ${saved[0].exercise} on ${dayLabel} in Notion.`
+          : `Saved ${saved.length} exercises on ${dayLabel} in Notion.`
       );
       clearTimeout(flashTimer.current);
       flashTimer.current = setTimeout(() => setFlash(''), 7000);
-      setForm((current) => ({ ...current, weight: '', reps: '' }));
-      setProgressExercise(form.exercise);
+      const freshEntry = makeEntry();
+      setForm((current) => ({ ...current, entries: [freshEntry] }));
+      setFocusRowId(-1);
+      setProgressExercise(payload[0].exercise);
     } catch (err) {
       setSaveError(err.message);
     } finally {
@@ -295,22 +363,26 @@ export default function Workouts({ goTo }) {
   }
 
   function editEntry(exercise, entry) {
+    const freshEntry = makeEntry();
     setForm((current) => ({
       ...current,
       date: viewDay,
-      exercise,
-      weight: entry.weight != null ? String(entry.weight) : '',
-      reps: entry.reps != null ? String(entry.reps) : '',
+      entries: [
+        {
+          ...freshEntry,
+          exercise,
+          weight: entry.weight != null ? String(entry.weight) : '',
+          reps: entry.reps != null ? String(entry.reps) : '',
+        },
+      ],
     }));
+    setFocusRowId(-1);
     setSaveError('');
     setFlash('');
     if (formRef.current && typeof formRef.current.scrollIntoView === 'function') {
       formRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }
-
-  const previewWeight = weightText(form.weight || 0);
-  const previewReps = form.reps || 0;
 
   return (
     <div className="view">
@@ -342,8 +414,10 @@ export default function Workouts({ goTo }) {
 
       <section className="card" ref={formRef}>
         <div className="card-head">
-          <h2>Log a lift</h2>
-          <span className="hint">Writes straight to Notion, e.g. “45lbs - 8 reps”</span>
+          <h2>Log a workout</h2>
+          <span className="hint">
+            Add one or more exercises for a day. Writes straight to Notion, e.g. “45lbs - 8 reps”
+          </span>
         </div>
         {saveError && (
           <div className="alert" role="alert">
@@ -356,7 +430,7 @@ export default function Workouts({ goTo }) {
           </div>
         )}
         <form className="stack-form" onSubmit={saveLift}>
-          <div className="lift-grid">
+          <div className="lift-meta">
             <label className="field">
               <span>Day</span>
               <input
@@ -388,58 +462,79 @@ export default function Workouts({ goTo }) {
                   : 'Place is added with the new day row in Notion.'}
               </span>
             </label>
-            <label className="field lift-exercise">
-              <span>Exercise</span>
-              <select
-                value={form.exercise}
-                onChange={(e) => setForm({ ...form, exercise: e.target.value })}
-              >
-                <option value="">Pick a column</option>
-                {exercises.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>Weight (lbs)</span>
-              <input
-                type="number"
-                min="0"
-                max="2000"
-                step="0.5"
-                inputMode="decimal"
-                value={form.weight}
-                onChange={(e) => setForm({ ...form, weight: e.target.value })}
-                placeholder="45"
-              />
-            </label>
-            <label className="field">
-              <span>Reps</span>
-              <input
-                type="number"
-                min="1"
-                max="500"
-                step="1"
-                inputMode="numeric"
-                value={form.reps}
-                onChange={(e) => setForm({ ...form, reps: e.target.value })}
-                placeholder="8"
-              />
-            </label>
           </div>
+
+          <div className="lift-rows">
+            {form.entries.map((entry, index) => (
+              <div className="lift-row" key={entry.id}>
+                <div className="field lift-exercise">
+                  {index === 0 && <span>Exercise</span>}
+                  <ExercisePicker
+                    id={`lift-exercise-${entry.id}`}
+                    value={entry.exercise}
+                    exercises={exercises}
+                    onChange={(name) => updateEntry(entry.id, { exercise: name })}
+                    placeholder="Search exercises…"
+                    ariaLabel={`Exercise ${index + 1}`}
+                    autoFocus={entry.id === focusRowId}
+                  />
+                </div>
+                <label className="field">
+                  {index === 0 && <span>Weight (lbs)</span>}
+                  <input
+                    type="number"
+                    min="0"
+                    max="2000"
+                    step="0.5"
+                    inputMode="decimal"
+                    value={entry.weight}
+                    onChange={(e) => updateEntry(entry.id, { weight: e.target.value })}
+                    placeholder="45"
+                    aria-label={`Weight in pounds for exercise ${index + 1}`}
+                  />
+                </label>
+                <label className="field">
+                  {index === 0 && <span>Reps</span>}
+                  <input
+                    type="number"
+                    min="1"
+                    max="500"
+                    step="1"
+                    inputMode="numeric"
+                    value={entry.reps}
+                    onChange={(e) => updateEntry(entry.id, { reps: e.target.value })}
+                    placeholder="8"
+                    aria-label={`Reps for exercise ${index + 1}`}
+                  />
+                </label>
+                {form.entries.length > 1 && (
+                  <button
+                    type="button"
+                    className="icon-btn lift-remove-btn"
+                    onClick={() => removeEntry(entry.id)}
+                    aria-label={`Remove exercise ${index + 1}`}
+                    title="Remove this exercise"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
           <div className="row wrap">
             <button className="btn primary" type="submit" disabled={!canSave}>
               {saving ? 'Saving to Notion…' : 'Save to Notion'}
             </button>
-            <span className="hint">
-              {form.exercise && Number(form.weight) > 0 && Number(form.reps) > 0
-                ? `Will write “${previewWeight}lbs - ${previewReps} reps” into the ${form.exercise} cell.`
-                : rowForFormDate
-                  ? 'Pick an exercise, then add weight and reps.'
-                  : 'Pick an exercise and a place, then add weight and reps.'}
-            </span>
+            <button
+              className="btn ghost"
+              type="button"
+              onClick={addEntry}
+              disabled={saving || form.entries.length >= MAX_EXERCISES}
+            >
+              + Add another exercise
+            </button>
+            <span className="hint">{formHint}</span>
           </div>
         </form>
       </section>
@@ -542,19 +637,18 @@ export default function Workouts({ goTo }) {
           </p>
         ) : (
           <>
-            <label className="field narrow-field">
+            <div className="field narrow-field">
               <span>Exercise</span>
-              <select
+              <ExercisePicker
+                id="progress-exercise"
                 value={progressExercise}
-                onChange={(e) => setProgressExercise(e.target.value)}
-              >
-                {usedExercises.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </label>
+                exercises={usedExercises}
+                onChange={(name) => name && setProgressExercise(name)}
+                placeholder="Search exercises…"
+                ariaLabel="Exercise for the progress chart"
+                allowClear={false}
+              />
+            </div>
             {points.length === 0 ? (
               <p className="empty">No weights to chart for this exercise yet.</p>
             ) : (

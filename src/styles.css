@@ -997,7 +997,8 @@ a:focus-visible,
 }
 
 .t-pct.is-selected {
-  box-shadow: inset 0 -1.5px 0 var(--ink);
+  box-shadow: inset 1.5px 0 0 rgba(17, 19, 17, 0.22), inset -1.5px 0 0 rgba(17, 19, 17, 0.22),
+    inset 0 -1.5px 0 var(--ink);
 }
 
 .t-group th {
@@ -1011,8 +1012,25 @@ a:focus-visible,
   color: var(--muted);
 }
 
+.t-group td {
+  border-top: 1px solid var(--line);
+}
+
+.t-group:first-child th,
+.t-group:first-child td {
+  border-top: none;
+}
+
 .t-group:first-child th {
   padding-top: 10px !important;
+}
+
+.t-group td.is-today {
+  background: rgba(31, 107, 71, 0.07);
+}
+
+.t-group td.is-selected {
+  box-shadow: inset 1.5px 0 0 rgba(17, 19, 17, 0.22), inset -1.5px 0 0 rgba(17, 19, 17, 0.22);
 }
 
 .t-cell-wrap {
@@ -1335,11 +1353,116 @@ a:focus-visible,
 
 /* ---------- workouts ---------- */
 
-.lift-grid {
+.lift-meta {
   display: grid;
-  grid-template-columns: 1.1fr 1fr 1.7fr 0.9fr 0.8fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px 14px;
   align-items: start;
+  max-width: 560px;
+}
+
+.lift-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lift-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2.2fr) minmax(0, 0.9fr) minmax(0, 0.8fr) auto;
+  gap: 8px 12px;
+  align-items: end;
+}
+
+.lift-remove-btn {
+  margin-bottom: 6px;
+}
+
+.picker {
+  position: relative;
+  min-width: 0;
+}
+
+.picker-input {
+  width: 100%;
+}
+
+.picker-input.has-clear {
+  padding-right: 34px;
+}
+
+.picker-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.picker-clear:hover {
+  background: #eef0ec;
+  color: var(--ink);
+}
+
+.picker-list {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 5px);
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 14px 34px rgba(17, 19, 17, 0.14);
+  max-height: 228px;
+  overflow-y: auto;
+}
+
+.picker-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.picker-option.active {
+  background: #f2f3f0;
+}
+
+.picker-option[aria-selected='true'] {
+  color: var(--green-deep);
+  font-weight: 650;
+}
+
+.picker-check {
+  color: var(--green);
+  font-size: 0.8rem;
+}
+
+.picker-empty {
+  padding: 9px 10px;
+  font-size: 0.86rem;
+  color: var(--muted);
 }
 
 .day-select {
@@ -1642,6 +1765,48 @@ a:focus-visible,
   border-bottom: none;
 }
 
+/* ---------- confetti ---------- */
+
+.confetti {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.confetti-piece {
+  position: absolute;
+  top: 34vh;
+  display: block;
+  width: var(--w, 6px);
+  height: var(--h, 6px);
+  background: var(--color, var(--green));
+  border-radius: var(--radius, 2px);
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: confetti-fall var(--dur, 1.3s) cubic-bezier(0.16, 0.72, 0.36, 1) var(--delay, 0s) forwards;
+}
+
+@keyframes confetti-fall {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -6px) rotate(0deg) scale(0.6);
+  }
+  10% {
+    opacity: 1;
+    transform: translate(-50%, 0) rotate(0deg) scale(1);
+  }
+  55% {
+    opacity: 1;
+    transform: translate(calc(-50% + var(--x1)), var(--y1)) rotate(var(--r1));
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--x2)), var(--y2)) rotate(var(--r2));
+  }
+}
+
 /* ---------- loading ---------- */
 
 .skeleton {
@@ -1692,12 +1857,8 @@ a:focus-visible,
 /* ---------- responsive ---------- */
 
 @media (max-width: 1050px) {
-  .lift-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .lift-exercise {
-    grid-column: 1 / -1;
+  .lift-row {
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.9fr) minmax(0, 0.8fr) auto;
   }
 }
 
@@ -1792,6 +1953,18 @@ a:focus-visible,
 }
 
 @media (max-width: 700px) {
+  .lift-meta {
+    grid-template-columns: 1fr;
+  }
+
+  .lift-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  }
+
+  .lift-row .lift-exercise {
+    grid-column: 1 / -1;
+  }
+
   .table-wrap {
     overflow-x: visible;
   }

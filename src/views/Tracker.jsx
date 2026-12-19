@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, localDate, formatLongDate, formatShortDate } from '../api.js';
 import Loading from '../Loading.jsx';
 import ErrorCard from '../ErrorCard.jsx';
+import Confetti, { useConfetti } from '../Confetti.jsx';
 
 const RANGES = [7, 30, 90];
 const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
@@ -70,6 +71,7 @@ export default function Tracker() {
   const [error, setError] = useState('');
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState('');
+  const [confetti, celebrate] = useConfetti();
 
   const [planEditor, setPlanEditor] = useState(null);
   const [planError, setPlanError] = useState('');
@@ -81,6 +83,7 @@ export default function Tracker() {
   const [metaSaving, setMetaSaving] = useState(false);
   const [metaFlash, setMetaFlash] = useState('');
   const metaKeyRef = useRef('');
+  const completeRef = useRef(new Map());
 
   const [range, setRange] = useState(30);
   const [progress, setProgress] = useState(null);
@@ -138,6 +141,22 @@ export default function Tracker() {
     setRating(meta.rating ?? null);
     setNote(meta.note || '');
   }, [data, month, selected]);
+
+  // Confetti once when a day reaches 100%; the first load stays quiet.
+  useEffect(() => {
+    if (!data || !Array.isArray(data.days)) return;
+    const prev = completeRef.current;
+    const next = new Map();
+    let newlyComplete = false;
+    for (const date of data.days) {
+      if (date > data.today) continue;
+      const complete = (data.done[date]?.length || 0) === data.total;
+      next.set(date, complete);
+      if (complete && prev.get(date) === false) newlyComplete = true;
+    }
+    completeRef.current = next;
+    if (newlyComplete) celebrate();
+  }, [data, celebrate]);
 
   const doneLookup = useMemo(() => {
     if (!data) return new Map();
@@ -407,81 +426,96 @@ export default function Tracker() {
               </tr>
             </thead>
             <tbody>
-              {groups.map((group) => (
-                <React.Fragment key={group.key}>
-                  <tr className="t-group">
-                    <th colSpan={data.days.length + 1} scope="colgroup">
-                      <span>{group.label}</span>
-                    </th>
-                  </tr>
-                  {group.habits.map((habit) => (
-                    <tr key={habit.key}>
-                      <th scope="row" className="t-habit">
-                        {habit.label}
-                      </th>
-                      {data.days.map((date) => {
-                        const future = date > today;
-                        const isDone = doneLookup.get(date)?.has(habit.key) || false;
-                        const isToday = date === today;
-                        const isSelected = date === selected;
-                        const tdClass = `${isToday ? 'is-today' : ''} ${isSelected ? 'is-selected' : ''}`;
+              {groups.map((group, groupIndex) => {
+                // The selected rail joins the top rows to Morning, then breaks
+                // again at After school and Night so groups stay separate.
+                const joinsTop = groupIndex === 0;
+                return (
+                  <React.Fragment key={group.key}>
+                    <tr className="t-group">
+                      <th scope="row">{group.label}</th>
+                      {joinsTop ? (
+                        data.days.map((date) => (
+                          <td
+                            key={date}
+                            className={`t-group-cell ${date === today ? 'is-today' : ''} ${
+                              date === selected ? 'is-selected' : ''
+                            }`}
+                          />
+                        ))
+                      ) : (
+                        <td colSpan={data.days.length} />
+                      )}
+                    </tr>
+                    {group.habits.map((habit) => (
+                      <tr key={habit.key}>
+                        <th scope="row" className="t-habit">
+                          {habit.label}
+                        </th>
+                        {data.days.map((date) => {
+                          const future = date > today;
+                          const isDone = doneLookup.get(date)?.has(habit.key) || false;
+                          const isToday = date === today;
+                          const isSelected = date === selected;
+                          const tdClass = `${isToday ? 'is-today' : ''} ${isSelected ? 'is-selected' : ''}`;
 
-                        if (habit.special === 'photo') {
-                          return (
-                            <td key={date} className={`t-cell-wrap ${tdClass}`}>
-                              <span
-                                className={`t-cell static ${isDone ? 'on' : ''}`}
-                                title={`Automatic: a photo saved in ${data.photo.folder} on this day marks it done.`}
-                                aria-label={`Daily Photo, ${formatLongDate(date)}: ${isDone ? 'done' : 'not done'}`}
-                              >
-                                {isDone ? '×' : ''}
-                              </span>
-                            </td>
-                          );
-                        }
+                          if (habit.special === 'photo') {
+                            return (
+                              <td key={date} className={`t-cell-wrap ${tdClass}`}>
+                                <span
+                                  className={`t-cell static ${isDone ? 'on' : ''}`}
+                                  title={`Automatic: a photo saved in ${data.photo.folder} on this day marks it done.`}
+                                  aria-label={`Daily Photo, ${formatLongDate(date)}: ${isDone ? 'done' : 'not done'}`}
+                                >
+                                  {isDone ? '×' : ''}
+                                </span>
+                              </td>
+                            );
+                          }
 
-                        if (habit.special === 'plan') {
+                          if (habit.special === 'plan') {
+                            return (
+                              <td key={date} className={`t-cell-wrap ${tdClass}`}>
+                                <button
+                                  type="button"
+                                  className={`t-cell plan ${isDone ? 'on' : ''}`}
+                                  disabled={future}
+                                  onClick={() => openPlan(date)}
+                                  title={
+                                    future
+                                      ? 'You cannot plan a future day.'
+                                      : isDone
+                                        ? 'Edit the plan for this day'
+                                        : 'Click to plan 3 things'
+                                  }
+                                  aria-label={`Plan, ${formatLongDate(date)}: ${isDone ? 'set' : 'not set'}. Open planner.`}
+                                >
+                                  {isDone ? '×' : <span className="plan-hint" aria-hidden="true">+</span>}
+                                </button>
+                              </td>
+                            );
+                          }
+
                           return (
                             <td key={date} className={`t-cell-wrap ${tdClass}`}>
                               <button
                                 type="button"
-                                className={`t-cell plan ${isDone ? 'on' : ''}`}
-                                disabled={future}
-                                onClick={() => openPlan(date)}
-                                title={
-                                  future
-                                    ? 'You cannot plan a future day.'
-                                    : isDone
-                                      ? 'Edit the plan for this day'
-                                      : 'Click to plan 3 things'
-                                }
-                                aria-label={`Plan, ${formatLongDate(date)}: ${isDone ? 'set' : 'not set'}. Open planner.`}
+                                className={`t-cell ${isDone ? 'on' : ''}`}
+                                disabled={future || busy === `${date}|${habit.key}`}
+                                onClick={() => toggle(date, habit.key)}
+                                aria-pressed={isDone}
+                                aria-label={`${habit.label}, ${formatLongDate(date)}: ${isDone ? 'done' : 'not done'}`}
                               >
-                                {isDone ? '×' : <span className="plan-hint" aria-hidden="true">+</span>}
+                                {isDone ? '×' : ''}
                               </button>
                             </td>
                           );
-                        }
-
-                        return (
-                          <td key={date} className={`t-cell-wrap ${tdClass}`}>
-                            <button
-                              type="button"
-                              className={`t-cell ${isDone ? 'on' : ''}`}
-                              disabled={future || busy === `${date}|${habit.key}`}
-                              onClick={() => toggle(date, habit.key)}
-                              aria-pressed={isDone}
-                              aria-label={`${habit.label}, ${formatLongDate(date)}: ${isDone ? 'done' : 'not done'}`}
-                            >
-                              {isDone ? '×' : ''}
-                            </button>
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </React.Fragment>
-              ))}
+                        })}
+                      </tr>
+                    ))}
+                  </React.Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -644,6 +678,7 @@ export default function Tracker() {
           </section>
         </>
       )}
+      <Confetti burst={confetti} />
     </div>
   );
 }

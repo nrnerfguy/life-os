@@ -569,20 +569,44 @@ app.get('/api/notion/status', async (req, res) => {
   }
 });
 
-app.put('/api/notion/cell', async (req, res) => {
+function parseLiftEntries(rawEntries) {
+  if (!Array.isArray(rawEntries) || rawEntries.length === 0) {
+    return { error: 'Add at least one exercise.' };
+  }
+  if (rawEntries.length > 40) {
+    return { error: 'Add 40 exercises or fewer at once.' };
+  }
+  const entries = [];
+  const seen = new Set();
+  for (let i = 0; i < rawEntries.length; i++) {
+    const raw = rawEntries[i] || {};
+    const exercise = String(raw.exercise || '').trim();
+    if (!exercise) return { error: `Pick an exercise for row ${i + 1}.` };
+    if (seen.has(exercise)) {
+      return { error: `“${exercise}” is listed twice. Keep one row for each exercise.` };
+    }
+    seen.add(exercise);
+    const weight = Number(raw.weight);
+    if (!Number.isFinite(weight) || weight <= 0 || weight > 2000) {
+      return { error: `Add a weight in pounds for “${exercise}”, for example 45.` };
+    }
+    const reps = Number(raw.reps);
+    if (!Number.isInteger(reps) || reps < 1 || reps > 500) {
+      return { error: `Add reps as a whole number for “${exercise}”, for example 8.` };
+    }
+    entries.push({ exercise, weight, reps });
+  }
+  return { entries };
+}
+
+// Saves one or more exercise cells for the same day. All cells go into the
+// Notion row with one PATCH, so a whole workout saves at once.
+async function saveNotionCells(req, res, rawEntries) {
   const date = String(req.body?.date || '');
-  const exercise = String(req.body?.exercise || '').trim();
   const place = String(req.body?.place || '').trim().slice(0, 100);
   if (!isValidDate(date)) return badDate(res);
-  if (!exercise) return res.status(400).json({ error: 'Pick an exercise.' });
-  const weight = Number(req.body?.weight);
-  if (!Number.isFinite(weight) || weight <= 0 || weight > 2000) {
-    return res.status(400).json({ error: 'Add a weight in pounds, for example 45.' });
-  }
-  const reps = Number(req.body?.reps);
-  if (!Number.isInteger(reps) || reps < 1 || reps > 500) {
-    return res.status(400).json({ error: 'Add reps as a whole number, for example 8.' });
-  }
+  const checked = parseLiftEntries(rawEntries);
+  if (checked.error) return res.status(400).json({ error: checked.error });
   const { token, pageTitle } = notionConfig();
   if (!token) {
     return res.status(400).json({ error: 'Notion is not connected. Add your Notion token in Settings.' });
@@ -591,9 +615,17 @@ app.put('/api/notion/cell', async (req, res) => {
   try {
     let live = await fetchLiveTable(token, pageTitle);
     let { parsed } = live;
-    const columnIndex = notion.findColumnIndex(parsed, exercise);
-    if (columnIndex < 0) {
-      return res.status(400).json({ error: `“${exercise}” is not a column in the Notion table.` });
+    const columns = [];
+    for (const entry of checked.entries) {
+      const columnIndex = notion.findColumnIndex(parsed, entry.exercise);
+      if (columnIndex < 0) {
+        return res.status(400).json({ error: `“${entry.exercise}” is not a column in the Notion table.` });
+      }
+      columns.push({
+        ...entry,
+        columnIndex,
+        text: notion.formatCellText(entry.weight, entry.reps),
+      });
     }
 
     let row = parsed.rows.find((item) => item.date === date);
@@ -614,7 +646,7 @@ app.put('/api/notion/cell', async (req, res) => {
       const afterBlockId = dayRows.length > 0 ? dayRows[dayRows.length - 1].blockId : null;
       await notion.appendTableRow(token, live.tableId, afterBlockId, texts, pageTitle);
 
-      // Notion assigns the new row id, so read the table again before editing the cell.
+      // Notion assigns the new row id, so read the table again before editing its cells.
       live = await fetchLiveTable(token, pageTitle);
       parsed = live.parsed;
       row = parsed.rows.find((item) => item.date === date);
@@ -623,12 +655,13 @@ app.put('/api/notion/cell', async (req, res) => {
       }
     }
 
-    const text = notion.formatCellText(weight, reps);
+    const changedByColumn = new Map(columns.map((item) => [item.columnIndex, item]));
     const width = parsed.headers.length;
     const cells = [];
     for (let i = 0; i < width; i++) {
-      if (i === columnIndex) {
-        cells.push([{ type: 'text', text: { content: text } }]);
+      const changed = changedByColumn.get(i);
+      if (changed) {
+        cells.push([{ type: 'text', text: { content: changed.text } }]);
       } else {
         cells.push(notion.richTextForRow(row.rawCells?.[i]));
       }
@@ -639,12 +672,18 @@ app.put('/api/notion/cell', async (req, res) => {
     const data = notion.tableToClientData(fresh.parsed, pageTitle);
     data.fetchedAt = new Date().toISOString();
     saveNotionSnapshot(data);
+    const updatedEntries = columns.map((item) => ({ exercise: item.exercise, text: item.text }));
     res.json({
       configured: true,
       ok: true,
       stale: false,
       ...data,
-      updated: { date, exercise, text },
+      updated: {
+        date,
+        entries: updatedEntries,
+        exercise: updatedEntries[0].exercise,
+        text: updatedEntries[0].text,
+      },
     });
   } catch (err) {
     if (err instanceof notion.NotionError) {
@@ -653,6 +692,17 @@ app.put('/api/notion/cell', async (req, res) => {
     console.error('Notion save failed:', err);
     res.status(500).json({ error: 'Something went wrong while saving to Notion.' });
   }
+}
+
+// One exercise (the old shape) or several exercises at once for the same day.
+app.put('/api/notion/cell', (req, res) => {
+  saveNotionCells(req, res, [
+    { exercise: req.body?.exercise, weight: req.body?.weight, reps: req.body?.reps },
+  ]);
+});
+
+app.put('/api/notion/cells', (req, res) => {
+  saveNotionCells(req, res, req.body?.entries);
 });
 
 // ---------- recipes ----------
