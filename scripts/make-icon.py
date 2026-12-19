@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Draws the Life OS app icon. Uses only the Python standard library.
 
+The icon is a dark rounded tile with the Life OS leaf mark: a leaf with a
+rounded base, a short stem and a cut-out vein. It matches the leaf in the
+sidebar, the favicon and the startup page.
+
 Writes:
   desktop/build/icon.png   1024 x 1024
   desktop/build/icon.icns  Mac icon with all sizes (16 to 1024)
@@ -16,19 +20,28 @@ OUT_DIR = os.path.join(ROOT, 'desktop', 'build')
 
 BODY_TOP = (0x25, 0x2D, 0x28)
 BODY_BOT = (0x0C, 0x10, 0x0E)
-TRACK = (0x22, 0x35, 0x2C)
 GREEN_TOP = (0x72, 0xDC, 0xAC)
 GREEN_BOT = (0x2B, 0x8C, 0x62)
-CHECK = (0xF7, 0xF7, 0xF4)
 
 # Shapes in a 1024 x 1024 space.
 BODY = (512.0, 512.0, 412.0, 412.0, 186.0)  # center x, center y, half width, half height, corner radius
-RING = (512.0, 512.0, 238.0, 38.0)  # center x, center y, radius, half stroke width
-RING_START = -90.0  # arc starts at the top and goes clockwise to the left (180)
-CHECK_W = 28.0
-CHECK_A = (422.0, 512.0)
-CHECK_B = (492.0, 582.0)
-CHECK_C = (612.0, 452.0)
+
+# Leaf in a 24 x 24 design space. The same shape is the brand mark in the app.
+LEAF_CX = 10.98  # local center of the leaf, mapped to LEAF_ORIGIN
+LEAF_CY = 12.75
+LEAF_ORIGIN = (512.0, 506.0)
+LEAF_SCALE = 31.0
+LEAF_ARC_A = (25.1, 24.9, 21.4)  # circle for the upper-left edge: center x, center y, radius
+LEAF_ARC_B = (6.05, 6.03, 14.0)  # circle for the lower-right edge
+LEAF_BASE = (6.9, 18.8, 1.8)  # circle that rounds the base
+LEAF_BASE_BLEND = 1.4
+STEM_A = (4.6, 19.6)
+STEM_B = (2.7, 21.4)
+STEM_HALF = 0.85
+VEIN = (36.391, 36.889, 36.07, -150.8, -126.0)  # arc: center x, center y, radius, start angle, end angle
+VEIN_A = (4.9, 19.3)
+VEIN_B = (15.2, 7.7)
+VEIN_HALF = 0.625
 SHADOW_DY = 14.0
 SHADOW_BLUR = 26.0
 SHADOW_ALPHA = 0.34
@@ -68,22 +81,44 @@ def sd_segment(px, py, ax, ay, bx, by):
     return math.hypot(pax - bax * h, pay - bay * h)
 
 
-def arc_sdf(dx, dy, length):
-    cx_r, cy_r, radius, hw = RING
-    if math.degrees(math.atan2(dy, dx)) >= RING_START:
-        return abs(length - radius) - hw
-    # Round caps at both ends of the arc.
-    d_start = math.hypot(dx, dy + radius)
-    d_end = math.hypot(dx + radius, dy)
-    return (d_start if d_start < d_end else d_end) - hw
+def smooth_min(a, b, k):
+    h = k - abs(a - b)
+    if h <= 0.0:
+        return a if a < b else b
+    h /= k
+    return (a if a < b else b) - h * h * k * 0.25
+
+
+def leaf_sdf(x, y):
+    # The blade is the overlap of two circles, with a rounded base and a stem.
+    d_a = math.hypot(x - LEAF_ARC_A[0], y - LEAF_ARC_A[1]) - LEAF_ARC_A[2]
+    d_b = math.hypot(x - LEAF_ARC_B[0], y - LEAF_ARC_B[1]) - LEAF_ARC_B[2]
+    d = d_a if d_a > d_b else d_b
+    base = math.hypot(x - LEAF_BASE[0], y - LEAF_BASE[1]) - LEAF_BASE[2]
+    d = smooth_min(d, base, LEAF_BASE_BLEND)
+    stem = sd_segment(x, y, STEM_A[0], STEM_A[1], STEM_B[0], STEM_B[1]) - STEM_HALF
+    return d if d < stem else stem
+
+
+def vein_sdf(x, y):
+    vx, vy, radius, start_deg, end_deg = VEIN
+    dx = x - vx
+    dy = y - vy
+    angle = math.degrees(math.atan2(dy, dx))
+    if start_deg <= angle <= end_deg:
+        d = abs(math.hypot(dx, dy) - radius)
+    else:
+        d_a = math.hypot(x - VEIN_A[0], y - VEIN_A[1])
+        d_b = math.hypot(x - VEIN_B[0], y - VEIN_B[1])
+        d = d_a if d_a < d_b else d_b
+    return d - VEIN_HALF
 
 
 def render(size):
     scale = 1024.0 / size
     buf = bytearray(size * size * 4)
     cx, cy, hx, hy, br = BODY
-    rcx, rcy, rr, rhw = RING
-    band = rhw + scale
+    origin_x, origin_y = LEAF_ORIGIN
 
     for y in range(size):
         py = (y + 0.5) * scale
@@ -119,47 +154,34 @@ def render(size):
                 cb = col[2] * sa + cb * inv
                 a = sa + a * inv
 
-            dx = px - rcx
-            dy = py - rcy
-            length = math.hypot(dx, dy)
-
-            # Full ring track.
-            sa = 0.5 - (abs(length - rr) - rhw) / scale
+            # Leaf mark in the middle.
+            lx = (px - origin_x) / LEAF_SCALE + LEAF_CX
+            ly = (py - origin_y) / LEAF_SCALE + LEAF_CY
+            d = leaf_sdf(lx, ly) * LEAF_SCALE
+            sa = 0.5 - d / scale
             if sa > 1.0:
                 sa = 1.0
             if sa > 0.0:
+                col = mix(GREEN_TOP, GREEN_BOT, (py - 240.0) / 560.0)
+
+                # Vein: cut out of the leaf so the dark tile shows through.
+                dv = vein_sdf(lx, ly) * LEAF_SCALE
+                vc = 0.5 - dv / scale
+                if vc > 1.0:
+                    vc = 1.0
+                if vc > 0.0:
+                    cut = mix(BODY_TOP, BODY_BOT, (py - 100.0) / 824.0)
+                    col = (
+                        col[0] + (cut[0] - col[0]) * vc,
+                        col[1] + (cut[1] - col[1]) * vc,
+                        col[2] + (cut[2] - col[2]) * vc,
+                    )
+
                 inv = 1.0 - sa
-                cr = TRACK[0] * sa + cr * inv
-                cg = TRACK[1] * sa + cg * inv
-                cb = TRACK[2] * sa + cb * inv
+                cr = col[0] * sa + cr * inv
+                cg = col[1] * sa + cg * inv
+                cb = col[2] * sa + cb * inv
                 a = sa + a * inv
-
-                # Green progress arc.
-                sa = 0.5 - arc_sdf(dx, dy, length) / scale
-                if sa > 1.0:
-                    sa = 1.0
-                if sa > 0.0:
-                    col = mix(GREEN_TOP, GREEN_BOT, (py - 274.0) / 476.0)
-                    inv = 1.0 - sa
-                    cr = col[0] * sa + cr * inv
-                    cg = col[1] * sa + cg * inv
-                    cb = col[2] * sa + cb * inv
-                    a = sa + a * inv
-
-            # White check mark in the middle.
-            if 384.0 < px < 648.0 and 414.0 < py < 622.0:
-                d1 = sd_segment(px, py, CHECK_A[0], CHECK_A[1], CHECK_B[0], CHECK_B[1])
-                d2 = sd_segment(px, py, CHECK_B[0], CHECK_B[1], CHECK_C[0], CHECK_C[1])
-                d = (d1 if d1 < d2 else d2) - CHECK_W
-                sa = 0.5 - d / scale
-                if sa > 1.0:
-                    sa = 1.0
-                if sa > 0.0:
-                    inv = 1.0 - sa
-                    cr = CHECK[0] * sa + cr * inv
-                    cg = CHECK[1] * sa + cg * inv
-                    cb = CHECK[2] * sa + cb * inv
-                    a = sa + a * inv
 
             if a > 0.0:
                 inv = 1.0 / a
