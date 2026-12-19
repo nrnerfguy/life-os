@@ -15,14 +15,71 @@ const PORT = process.env.PORT || 3145;
 const isPackaged = app.isPackaged;
 const DEFAULT_WIDTH = 1220;
 const DEFAULT_HEIGHT = 860;
+const LOG_LIMIT = 300000;
 
 let win = null;
 let serverProcess = null;
+let serverFailed = false;
 let quitting = false;
 let starting = false;
 let updating = false;
 let errorTail = '';
 let context = { repoRoot: null, builtCommit: '', nodeBin: null };
+
+// ---------- log file (userData/data/life-os.log) ----------
+
+function log(...parts) {
+  const line = `${new Date().toISOString()} ${parts.join(' ')}`;
+  console.log(line);
+  try {
+    const dir = path.join(app.getPath('userData'), 'data');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'life-os.log');
+    try {
+      if (fs.statSync(file).size > LOG_LIMIT) fs.renameSync(file, file + '.old');
+    } catch {}
+    fs.appendFileSync(file, line + '\n');
+  } catch {}
+}
+
+// ---------- built-in pages ----------
+
+function pageUrl(html) {
+  return 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+const PAGE_HEAD = `<!doctype html><html><head><meta charset="utf-8"><title>Life OS</title><style>
+html,body{min-height:100%;margin:0}
+body{box-sizing:border-box;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:48px;background:#f5f5f2;color:#111311;font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:560px;text-align:center}
+.mark{width:38px;height:38px;margin:0 auto 18px;border-radius:50%;border:3px solid #dfe5df;border-top-color:#1f6b47;animation:spin .9s linear infinite}
+h1{margin:0 0 10px;font-size:22px;font-weight:600;letter-spacing:-.01em}
+p{margin:0;color:#5b615c;font-size:14px;line-height:1.5}
+pre{margin:18px 0;padding:14px 16px;border-radius:10px;background:#fff;border:1px solid #e2e4df;color:#333834;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;text-align:left;white-space:pre-wrap;word-break:break-word;max-height:45vh;overflow:auto;-webkit-user-select:text;user-select:text}
+h1,pre,p{-webkit-user-select:text;user-select:text}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion: reduce){.mark{animation:none}}
+</style></head><body>`;
+
+function splashUrl() {
+  return pageUrl(
+    PAGE_HEAD +
+      `<div class="wrap" role="status" aria-live="polite"><div class="mark" aria-hidden="true"></div><h1>Life OS</h1><p>Starting up…</p></div></body></html>`
+  );
+}
+
+function errorPageUrl(title, message, hint) {
+  return pageUrl(
+    PAGE_HEAD +
+      `<div class="wrap" role="alert"><h1>${esc(title)}</h1><pre>${esc(message)}</pre><p>${esc(hint)}</p></div></body></html>`
+  );
+}
+
+// ---------- server helpers ----------
 
 function startFailure(message) {
   const tail = errorTail.trim();
@@ -30,7 +87,7 @@ function startFailure(message) {
 }
 
 function serverStopped() {
-  return !serverProcess || serverProcess.exitCode !== null || serverProcess.signalCode !== null;
+  return serverFailed || !serverProcess || serverProcess.exitCode !== null || serverProcess.signalCode !== null;
 }
 
 function waitForServer(url, tries = 40) {
@@ -67,19 +124,33 @@ function waitForServer(url, tries = 40) {
 }
 
 function stopServer() {
-  if (!serverProcess) return;
+  if (!serverProcess) return Promise.resolve();
   const child = serverProcess;
   serverProcess = null;
-  // Keep the exit handler quiet when we stop the server ourselves.
-  child.removeAllListeners('exit');
-  try {
-    child.kill();
-  } catch {}
+  serverFailed = false;
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    // Keep the exit handler quiet when we stop the server ourselves.
+    child.removeAllListeners('exit');
+    child.once('exit', finish);
+    try {
+      child.kill();
+    } catch {
+      finish();
+    }
+    const timer = setTimeout(finish, 1500);
+    if (timer.unref) timer.unref();
+  });
 }
 
 function startServer(repoRoot, nodeBin) {
   const env = {
-    ...childEnv(),
+    ...childEnv([path.dirname(nodeBin)]),
     PORT: String(PORT),
     HOST: '127.0.0.1',
     LIFE_OS_PARENT_PID: String(process.pid),
@@ -95,28 +166,155 @@ function startServer(repoRoot, nodeBin) {
     env.DIST_DIR = path.join(process.resourcesPath, 'app', 'dist');
   }
 
-  const child = spawn(nodeBin, [entry], { cwd: path.dirname(entry), env, stdio: ['ignore', 'inherit', 'pipe'] });
-  serverProcess = child;
-  child.stderr.on('data', (chunk) => {
-    const text = chunk.toString();
-    process.stderr.write(text);
-    errorTail = (errorTail + text).slice(-1500);
-  });
-  child.on('error', (err) => {
+  serverFailed = false;
+  errorTail = '';
+  log('Starting server:', nodeBin, entry);
+  let child;
+  try {
+    child = spawn(nodeBin, [entry], {
+      cwd: path.dirname(entry),
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    serverFailed = true;
     errorTail = String((err && err.message) || err);
+    log('Server could not start:', errorTail);
+    return;
+  }
+  serverProcess = child;
+
+  if (child.stdout) {
+    child.stdout.on('data', (chunk) => {
+      for (const line of chunk.toString().split('\n')) if (line.trim()) log('server:', line.trim());
+    });
+  }
+  if (child.stderr) {
+    child.stderr.on('data', (chunk) => {
+      const text = chunk.toString();
+      errorTail = (errorTail + text).slice(-1500);
+      for (const line of text.split('\n')) if (line.trim()) log('server error:', line.trim());
+    });
+  }
+  child.on('error', (err) => {
+    serverFailed = true;
+    errorTail = String((err && err.message) || err);
+    log('Server failed to start:', errorTail);
   });
-  child.on('exit', () => {
-    if (quitting || !win) return;
-    dialog.showErrorBox('Life OS stopped', startFailure('The Life OS server closed.').message);
-    app.quit();
+  child.on('exit', (code, signal) => {
+    log('Server exited.', `code ${code}`, signal ? `signal ${signal}` : '');
+    if (quitting || !win || starting) return;
+    showErrorPage(startFailure('The Life OS server stopped.'));
   });
 }
 
-// ---------- menu actions ----------
+// ---------- window ----------
 
 function windowStateFile() {
   return path.join(app.getPath('userData'), 'window-state.json');
 }
+
+function loadPage(url) {
+  if (!win) return;
+  try {
+    const pending = win.loadURL(url);
+    if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+  } catch (err) {
+    log('Could not load page:', String((err && err.message) || err));
+  }
+}
+
+function showErrorPage(err) {
+  if (!win) return false;
+  const message = String((err && err.message) || err || 'Something went wrong.');
+  log('Error shown in window:', message.replace(/\n+/g, ' | '));
+  const hint =
+    'Close this window, then open Life OS again. If it still fails, open Life OS → Open Data Folder and read life-os.log.';
+  try {
+    loadPage(errorPageUrl('Life OS could not start', message, hint));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function onceLoaded(target, timeoutMs) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    if (target && target.webContents && typeof target.webContents.once === 'function') {
+      target.webContents.once('did-finish-load', finish);
+    }
+    const timer = setTimeout(finish, timeoutMs);
+    if (timer.unref) timer.unref();
+  });
+}
+
+function createWindow() {
+  const saved = loadWindowState(windowStateFile(), (bounds) =>
+    screen && typeof screen.getDisplayMatching === 'function'
+      ? screen.getDisplayMatching(bounds).workArea
+      : null
+  );
+  const size = saved || { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
+  win = new BrowserWindow({
+    width: size.width,
+    height: size.height,
+    ...(saved ? { x: saved.x, y: saved.y } : {}),
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT,
+    title: 'Life OS',
+    backgroundColor: '#f5f5f2',
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 16, y: 16 },
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  log('Window created.', saved ? `Restored bounds ${JSON.stringify(saved)}` : 'Default size');
+
+  win.on('close', () => {
+    if (!win) return;
+    // Do not store the full-screen size; keep the last normal window bounds.
+    if (win.isFullScreen && win.isFullScreen()) return;
+    const bounds = win.isMaximized && win.isMaximized() ? win.getNormalBounds() : win.getBounds();
+    saveWindowState(windowStateFile(), bounds);
+  });
+  win.on('closed', () => {
+    win = null;
+  });
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  if (win.webContents.on) {
+    win.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      if (isMainFrame === false || errorCode === -3) return;
+      if (!validatedURL || String(validatedURL).startsWith('data:')) return;
+      log(`Page failed to load: ${errorDescription} (${errorCode}) ${validatedURL}`);
+      showErrorPage(
+        new Error(`The Life OS page did not load. ${errorDescription || 'Unknown error'} (${errorCode})`)
+      );
+    });
+    win.webContents.on('render-process-gone', (event, details) => {
+      log('Window stopped:', JSON.stringify(details || {}));
+      if (details && details.reason === 'clean-exit') return;
+      showErrorPage(new Error('The Life OS window stopped. Close this window and open Life OS again.'));
+    });
+  }
+
+  loadPage(splashUrl());
+  return win;
+}
+
+// ---------- menu actions ----------
 
 function showInfo(message, detail) {
   const options = { type: 'info', title: 'Life OS', message };
@@ -143,7 +341,7 @@ function openFolder(sub) {
 async function checkForUpdates() {
   if (updating) return;
   const { repoRoot, builtCommit, nodeBin } = context;
-  if (!repoRoot && starting) {
+  if (starting) {
     showInfo('Life OS is still starting', 'Try again in a moment.');
     return;
   }
@@ -157,13 +355,14 @@ async function checkForUpdates() {
 
   updating = true;
   try {
-    const result = pullUpdates(repoRoot);
+    const result = pullUpdates(repoRoot, nodeBin);
+    log('Manual update check:', result);
     if (result === 'skipped') {
       showInfo('Could not check for updates', 'Life OS could not pull the newest code. Check your internet connection and try again.');
       return;
     }
     if (result === 'failed') {
-      showInfo('The update did not finish', 'Life OS kept the current version. Use Life OS → Check for Updates… to try again.');
+      showInfo('The update did not finish', 'Life OS kept the last working version. Use Life OS → Check for Updates… to try again.');
       return;
     }
     if (result === 'current') {
@@ -172,18 +371,17 @@ async function checkForUpdates() {
     }
 
     // New code is ready. Start the server again and reload the window so it runs now.
-    stopServer();
+    await stopServer();
     errorTail = '';
     const target = `http://127.0.0.1:${PORT}`;
-    try {
-      startServer(repoRoot, nodeBin);
-      await waitForServer(target);
-      if (win) win.loadURL(target);
-    } catch (err) {
-      fail(err);
-      return;
-    }
+    startServer(repoRoot, nodeBin);
+    await waitForServer(target);
+    if (quitting || !win) return;
+    log('Update ready. Loading', target);
+    loadPage(target);
     if (needsRebuild(repoRoot, builtCommit)) showRebuildNotice(repoRoot);
+  } catch (err) {
+    fail(err);
   } finally {
     updating = false;
   }
@@ -191,61 +389,31 @@ async function checkForUpdates() {
 
 function setupMenu() {
   if (!Menu || typeof Menu.buildFromTemplate !== 'function') return;
-  Menu.setApplicationMenu(
-    Menu.buildFromTemplate(buildMenu({ checkForUpdates, openFolder }))
-  );
+  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenu({ checkForUpdates, openFolder })));
 }
 
-// ---------- window and startup ----------
-
-function showWindow(target) {
-  const saved = loadWindowState(windowStateFile(), (bounds) =>
-    screen && typeof screen.getDisplayMatching === 'function'
-      ? screen.getDisplayMatching(bounds).workArea
-      : null
-  );
-  const size = saved || { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
-  win = new BrowserWindow({
-    width: size.width,
-    height: size.height,
-    ...(saved ? { x: saved.x, y: saved.y } : {}),
-    minWidth: MIN_WIDTH,
-    minHeight: MIN_HEIGHT,
-    title: 'Life OS',
-    backgroundColor: '#f5f5f2',
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 16 },
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-
-  win.on('close', () => {
-    if (!win) return;
-    // Do not store the full-screen size; keep the last normal window bounds.
-    if (win.isFullScreen && win.isFullScreen()) return;
-    const bounds = win.isMaximized && win.isMaximized() ? win.getNormalBounds() : win.getBounds();
-    saveWindowState(windowStateFile(), bounds);
-  });
-  win.loadURL(target);
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
-    return { action: 'deny' };
-  });
-}
+// ---------- startup ----------
 
 async function openApp() {
   if (starting || win) return;
   starting = true;
   try {
+    log(
+      'Opening Life OS.',
+      isPackaged ? 'Packaged app.' : 'Dev app.',
+      app.getVersion ? `Version ${app.getVersion()}.` : ''
+    );
+
+    // Show a window at once, so the user sees progress during updates and startup.
+    const splash = createWindow();
+    await onceLoaded(splash, 1500);
+    if (quitting || !win) return;
+
     const { repoRoot, builtCommit } = findRepoRoot({
       packaged: isPackaged,
       resourcesPath: process.resourcesPath,
       appDir: path.join(__dirname, '..'),
     });
-
-    pullUpdates(repoRoot);
 
     const nodeBin = findNode();
     if (!nodeBin) {
@@ -253,25 +421,50 @@ async function openApp() {
     }
 
     context = { repoRoot, builtCommit, nodeBin };
+    log('Repo:', repoRoot || 'not found', '| Node:', nodeBin, '| Built from:', builtCommit || 'unknown');
+
+    const updateResult = pullUpdates(repoRoot, nodeBin);
+    log('Update check:', updateResult);
+    if (quitting || !win) return;
+
+    if (repoRoot && !fs.existsSync(path.join(repoRoot, 'dist', 'index.html'))) {
+      throw new Error(
+        'Life OS could not build the app files. Open Terminal in the life-os folder and run: npm install && npm run build'
+      );
+    }
+
     startServer(repoRoot, nodeBin);
     const target = `http://127.0.0.1:${PORT}`;
     await waitForServer(target);
+    if (quitting || !win) return;
 
     if (!isPackaged && process.platform === 'darwin' && app.dock && repoRoot) {
       const icon = path.join(repoRoot, 'desktop', 'build', 'icon.png');
       if (fs.existsSync(icon)) app.dock.setIcon(icon);
     }
 
-    showWindow(target);
+    log('Server is ready. Loading', target);
+    loadPage(target);
 
     if (isPackaged && repoRoot && needsRebuild(repoRoot, builtCommit)) showRebuildNotice(repoRoot);
+    if (updateResult === 'failed') {
+      showInfo(
+        'The update did not finish',
+        'Life OS found new code but could not install or build it. Life OS started with the last working version. Use Life OS → Check for Updates… to try again.'
+      );
+    }
+  } catch (err) {
+    fail(err);
   } finally {
     starting = false;
   }
 }
 
 function fail(err) {
-  dialog.showErrorBox('Life OS could not start', String((err && err.message) || err));
+  const message = String((err && err.message) || err);
+  log('Could not start:', message.replace(/\n+/g, ' | '));
+  if (showErrorPage(err)) return;
+  dialog.showErrorBox('Life OS could not start', message);
   app.quit();
 }
 
@@ -283,6 +476,8 @@ if (!gotLock) {
     if (win) {
       if (win.isMinimized()) win.restore();
       win.focus();
+    } else if (!starting && !quitting) {
+      openApp();
     }
   });
 
@@ -295,7 +490,7 @@ if (!gotLock) {
     .catch(fail);
 
   app.on('activate', () => {
-    if (!win && !starting && !quitting) openApp().catch(fail);
+    if (!win && !starting && !quitting) openApp();
   });
 }
 
@@ -305,5 +500,6 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   quitting = true;
+  log('Quitting.');
   stopServer();
 });

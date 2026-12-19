@@ -8,19 +8,26 @@ const { execFileSync } = require('node:child_process');
 
 const NODE_DIRS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 const GIT_TIMEOUT = 15000;
+const NPM_TIMEOUT = 240000;
 
-function shellPath() {
+function shellPath(extraDirs = []) {
   const current = (process.env.PATH || '').split(':').filter(Boolean);
-  return [...NODE_DIRS, ...current.filter((dir) => !NODE_DIRS.includes(dir))].join(':');
+  const dirs = [...extraDirs, ...NODE_DIRS, ...current].filter(Boolean);
+  return dirs.filter((dir, i) => dirs.indexOf(dir) === i).join(':');
 }
 
-function childEnv() {
-  return { ...process.env, PATH: shellPath(), GIT_TERMINAL_PROMPT: '0' };
+// extraDirs: folders to search first (for example, the folder that holds the Node binary).
+function childEnv(extraDirs = []) {
+  return { ...process.env, PATH: shellPath(extraDirs), GIT_TERMINAL_PROMPT: '0' };
 }
 
-function run(bin, args, cwd) {
+function nodeDirs(nodeBin) {
+  return nodeBin ? [path.dirname(nodeBin)] : [];
+}
+
+function run(bin, args, cwd, extraDirs = []) {
   try {
-    return execFileSync(bin, args, { cwd, env: childEnv(), stdio: 'pipe', timeout: GIT_TIMEOUT })
+    return execFileSync(bin, args, { cwd, env: childEnv(extraDirs), stdio: 'pipe', timeout: GIT_TIMEOUT })
       .toString()
       .trim();
   } catch {
@@ -80,22 +87,34 @@ function findRepoRoot({ packaged, resourcesPath, appDir }) {
   return { repoRoot, builtCommit };
 }
 
-function installAndBuild(repoRoot, changed) {
+function installAndBuild(repoRoot, changed, extraDirs = []) {
+  const env = childEnv(extraDirs);
   try {
     const needsRootInstall =
       changed.some((file) => /^package(-lock)?\.json$/.test(file)) ||
       !fs.existsSync(path.join(repoRoot, 'node_modules'));
     if (needsRootInstall) {
-      execFileSync('npm', ['install', '--no-audit', '--no-fund'], { cwd: repoRoot, env: childEnv(), stdio: 'inherit' });
+      execFileSync('npm', ['install', '--no-audit', '--no-fund'], {
+        cwd: repoRoot,
+        env,
+        stdio: 'inherit',
+        timeout: NPM_TIMEOUT,
+      });
     }
     if (changed.some((file) => /^desktop\/package(-lock)?\.json$/.test(file))) {
       execFileSync('npm', ['install', '--no-audit', '--no-fund'], {
         cwd: path.join(repoRoot, 'desktop'),
-        env: childEnv(),
+        env,
         stdio: 'inherit',
+        timeout: NPM_TIMEOUT,
       });
     }
-    execFileSync('npm', ['run', 'build'], { cwd: repoRoot, env: childEnv(), stdio: 'inherit' });
+    execFileSync('npm', ['run', 'build'], {
+      cwd: repoRoot,
+      env,
+      stdio: 'inherit',
+      timeout: NPM_TIMEOUT,
+    });
     return true;
   } catch {
     console.warn('Update install failed. Starting the current version.');
@@ -103,33 +122,55 @@ function installAndBuild(repoRoot, changed) {
   }
 }
 
-// Pull the newest code from Git. Safe to skip when Git or the remote is missing.
-// Returns 'updated', 'current' (already newest), 'failed' (new code pulled but
-// the install or build failed), or 'skipped' (could not check).
-function pullUpdates(repoRoot) {
-  if (!repoRoot) return 'skipped';
-  if (!run('git', ['remote', 'get-url', 'origin'], repoRoot)) return 'skipped';
+// Build the app files again when they are missing (for example after a partial clone).
+function ensureBuilt(repoRoot, extraDirs) {
+  const hasModules = fs.existsSync(path.join(repoRoot, 'node_modules'));
+  const hasDist = fs.existsSync(path.join(repoRoot, 'dist', 'index.html'));
+  if (hasModules && hasDist) return null;
+  console.log('Life OS files are missing. Installing and building...');
+  return installAndBuild(repoRoot, [], extraDirs) ? 'updated' : 'failed';
+}
 
-  const before = run('git', ['rev-parse', 'HEAD'], repoRoot);
-  if (!before) return 'skipped';
+// Pull the newest code from Git. Safe to skip when Git or the remote is missing.
+// Returns 'updated' (new code, or missing files rebuilt, is ready), 'current'
+// (already newest), 'failed' (new code pulled but the install or build failed),
+// or 'skipped' (could not check).
+function pullUpdates(repoRoot, nodeBin) {
+  if (!repoRoot) return 'skipped';
+  const extra = nodeDirs(nodeBin);
+  if (!run('git', ['remote', 'get-url', 'origin'], repoRoot, extra)) {
+    return ensureBuilt(repoRoot, extra) || 'skipped';
+  }
+
+  const before = run('git', ['rev-parse', 'HEAD'], repoRoot, extra);
+  if (!before) return ensureBuilt(repoRoot, extra) || 'skipped';
 
   console.log('Checking for updates...');
   try {
-    execFileSync('git', ['pull', '--ff-only'], { cwd: repoRoot, env: childEnv(), stdio: 'inherit', timeout: GIT_TIMEOUT });
+    execFileSync('git', ['pull', '--ff-only'], {
+      cwd: repoRoot,
+      env: childEnv(extra),
+      stdio: 'inherit',
+      timeout: GIT_TIMEOUT,
+    });
   } catch {
     console.warn('Could not update now. Starting the current version.');
-    return 'skipped';
+    return ensureBuilt(repoRoot, extra) || 'skipped';
   }
 
-  const after = run('git', ['rev-parse', 'HEAD'], repoRoot);
+  const after = run('git', ['rev-parse', 'HEAD'], repoRoot, extra);
   if (!after || after === before) {
+    const rebuilt = ensureBuilt(repoRoot, extra);
+    if (rebuilt) return rebuilt;
     console.log('Life OS is up to date.');
     return 'current';
   }
 
   console.log('New version found. Installing and building...');
-  const changed = (run('git', ['diff', '--name-only', before, after], repoRoot) || '').split('\n').filter(Boolean);
-  if (!installAndBuild(repoRoot, changed)) return 'failed';
+  const changed = (run('git', ['diff', '--name-only', before, after], repoRoot, extra) || '')
+    .split('\n')
+    .filter(Boolean);
+  if (!installAndBuild(repoRoot, changed, extra)) return 'failed';
   return 'updated';
 }
 
