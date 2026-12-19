@@ -76,13 +76,15 @@ function savedTab() {
 export default function App() {
   const [tab, setTab] = useState(savedTab);
   const [focusDate, setFocusDate] = useState(localDate());
-  const Current = TABS.find((t) => t.id === tab)?.View || Today;
+  const active = TABS.find((t) => t.id === tab) || TABS[0];
+  const Current = active.View;
 
   useEffect(() => {
     try {
       window.localStorage.setItem(TAB_KEY, tab);
     } catch {}
     window.scrollTo(0, 0);
+    document.title = `${active.label} · Life OS`;
   }, [tab]);
 
   return (

@@ -360,32 +360,39 @@ export default function Workouts() {
         </div>
       )}
 
-      {groups.map((g) => (
-        <section className="card workout-day" key={g.date}>
-          <h3 className="day-heading">{formatLongDate(g.date)}</h3>
-          <ul className="list">
-            {g.items.map((w) => (
-              <li key={w.id} className="list-item">
-                <div>
-                  <strong>{w.exercise}</strong>
-                  <span className="muted">
-                    {' '}
-                    {w.sets} sets × {w.reps} reps{w.weight ? ` at ${w.weight} kg` : ' bodyweight'}
-                  </span>
-                  {w.notes && <p className="note-line">{w.notes}</p>}
-                </div>
-                <button
-                  className="icon-btn"
-                  onClick={() => remove(w.id)}
-                  aria-label={`Delete workout: ${w.exercise}`}
-                >
-                  ×
-                </button>
-              </li>
+      {groups.length > 0 && (
+        <section className="card">
+          <h2>History</h2>
+          <div className="history">
+            {groups.map((g) => (
+              <div className="history-day" key={g.date}>
+                <h3 className="day-heading">{formatLongDate(g.date)}</h3>
+                <ul className="list">
+                  {g.items.map((w) => (
+                    <li key={w.id} className="list-item">
+                      <div>
+                        <strong>{w.exercise}</strong>
+                        <span className="muted">
+                          {' '}
+                          {w.sets} sets × {w.reps} reps{w.weight ? ` at ${w.weight} kg` : ' bodyweight'}
+                        </span>
+                        {w.notes && <p className="note-line">{w.notes}</p>}
+                      </div>
+                      <button
+                        className="icon-btn"
+                        onClick={() => remove(w.id)}
+                        aria-label={`Delete workout: ${w.exercise}`}
+                      >
+                        ×
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ))}
-          </ul>
+          </div>
         </section>
-      ))}
+      )}
     </div>
   );
 }

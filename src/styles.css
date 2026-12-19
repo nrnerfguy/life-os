@@ -36,6 +36,11 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+::selection {
+  background: var(--green-soft);
+  color: var(--green-deep);
+}
+
 h1,
 h2,
 h3 {
@@ -428,7 +433,8 @@ code {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 4px 12px;
+  flex-wrap: wrap;
 }
 
 .empty-card p {
@@ -1169,6 +1175,16 @@ a:focus-visible,
   margin-top: 12px;
 }
 
+.bars.compact {
+  height: 56px;
+}
+
+.felt-charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+}
+
 .bar-col {
   flex: 1;
   height: 100%;
@@ -1191,11 +1207,37 @@ a:focus-visible,
   margin-top: 6px;
 }
 
+.bar-axis span:only-child {
+  margin-left: auto;
+}
+
 .line-chart {
   width: 100%;
   max-width: 640px;
   height: auto;
   margin-top: 12px;
+}
+
+.trend-side {
+  display: flex;
+  align-items: flex-start;
+  gap: 28px;
+}
+
+.trend-side .trend-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: none;
+}
+
+.trend-side .trend-plot {
+  flex: 1;
+  min-width: 0;
+}
+
+.trend-side .line-chart {
+  max-width: none;
 }
 
 .line-chart circle {
@@ -1257,6 +1299,10 @@ a:focus-visible,
 .table td.good {
   color: var(--green);
   font-weight: 650;
+}
+
+.table tr:last-child td {
+  border-bottom: none;
 }
 
 /* ---------- loading ---------- */
@@ -1416,10 +1462,55 @@ a:focus-visible,
   margin-left: auto;
 }
 
-@media (min-width: 901px) {
-  .card.workout-day {
-    padding: 20px 26px;
-    gap: 10px;
+.history {
+  display: flex;
+  flex-direction: column;
+}
+
+.history-day {
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.history-day:first-child {
+  padding-top: 0;
+}
+
+.history-day:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+@media (max-width: 1100px) {
+  .charts,
+  .felt-charts {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 900px) {
+  .felt-charts {
+    grid-template-columns: 1fr;
+  }
+
+  .trend-side {
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .trend-side .trend-stats {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 520px) {
+  .bars {
+    height: 84px;
+  }
+
+  .bars.compact {
+    height: 52px;
   }
 }
 

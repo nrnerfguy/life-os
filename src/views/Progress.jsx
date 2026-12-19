@@ -1,36 +1,45 @@
 import React, { useEffect, useState } from 'react';
-import { api } from '../api.js';
+import { api, formatShortDate } from '../api.js';
 import Loading from '../Loading.jsx';
 
 const RANGES = [7, 30, 90];
 
-function Bars({ data, valueKey, label, color }) {
-  const max = Math.max(1, ...data.map((d) => d[valueKey]));
+function Bars({ data, valueKey, label, color, compact = false }) {
+  const values = data.map((d) => d[valueKey] || 0);
+  const max = Math.max(1, ...values);
+  // Fewer, wider bars for short ranges; thin bars for 90 days so none vanish.
+  const gap = compact ? (data.length > 45 ? 0 : 3) : data.length > 45 ? 1 : 3;
+  const range = `${formatShortDate(data[0].date)} to ${formatShortDate(data[data.length - 1].date)}`;
   return (
     <div>
       <p className="chart-label">{label}</p>
-      <div className="bars">
-        {data.map((d) => (
-          <div className="bar-col" key={d.date} title={`${d.date}: ${d[valueKey]}`}>
+      <div
+        className={`bars ${compact ? 'compact' : ''}`}
+        style={{ gap }}
+        role="img"
+        aria-label={`${label}, ${range}`}
+      >
+        {data.map((d, i) => (
+          <div className="bar-col" key={d.date} title={`${formatShortDate(d.date)}: ${values[i]}`}>
             <div
               className="bar"
               style={{
-                height: `${(d[valueKey] / max) * 100}%`,
-                background: d[valueKey] > 0 ? color : undefined,
+                height: `${(values[i] / max) * 100}%`,
+                background: values[i] > 0 ? color : undefined,
               }}
             />
           </div>
         ))}
       </div>
       <div className="bar-axis">
-        <span>{data[0]?.date.slice(5)}</span>
-        <span>{data[data.length - 1]?.date.slice(5)}</span>
+        <span>{formatShortDate(data[0].date)}</span>
+        <span>{formatShortDate(data[data.length - 1].date)}</span>
       </div>
     </div>
   );
 }
 
-function TrendChart({ points, emptyText, unit = 'kg' }) {
+function TrendChart({ points, emptyText, unit = 'kg', side = false, label = 'Trend chart' }) {
   if (points.length === 0) return <p className="empty">{emptyText}</p>;
   const W = 640;
   const H = 150;
@@ -47,8 +56,8 @@ function TrendChart({ points, emptyText, unit = 'kg' }) {
   const delta = Math.round((last - first) * 10) / 10;
 
   return (
-    <div>
-      <div className="row wrap">
+    <div className={side ? 'trend trend-side' : 'trend'}>
+      <div className={side ? 'trend-stats' : 'row wrap'}>
         <div className="stat inline">
           <span className="stat-num">
             {last} {unit}
@@ -65,21 +74,25 @@ function TrendChart({ points, emptyText, unit = 'kg' }) {
           </div>
         )}
       </div>
-      <svg className="line-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Trend chart">
-        <polyline points={line} fill="none" stroke="var(--green)" strokeWidth="2.5" />
-        {points.map((p, i) => (
-          <circle key={p.date} cx={x(i)} cy={y(p.value)} r="4">
-            <title>{`${p.date}: ${p.value} ${unit}`}</title>
-          </circle>
-        ))}
-      </svg>
-      <div className="bar-axis">
-        <span>
-          {points[0].date.slice(5)}: {first} {unit}
-        </span>
-        <span>
-          {points[points.length - 1].date.slice(5)}: {last} {unit}
-        </span>
+      <div className="trend-plot">
+        <svg className="line-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={label}>
+          <polyline points={line} fill="none" stroke="var(--green)" strokeWidth="2.5" />
+          {points.map((p, i) => (
+            <circle key={p.date} cx={x(i)} cy={y(p.value)} r="4">
+              <title>{`${formatShortDate(p.date)}: ${p.value} ${unit}`}</title>
+            </circle>
+          ))}
+        </svg>
+        <div className="bar-axis">
+          {points.length > 1 && (
+            <span>
+              {formatShortDate(points[0].date)}: {first} {unit}
+            </span>
+          )}
+          <span>
+            {formatShortDate(points[points.length - 1].date)}: {last} {unit}
+          </span>
+        </div>
       </div>
     </div>
   );
@@ -146,10 +159,12 @@ export default function Progress() {
     return Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10;
   };
   const tasks = sum(days, 'tasks');
+  const habitsDone = sum(days, 'habits');
   const workouts = sum(days, 'workouts');
+  const volume = sum(days, 'volume');
   const habitDays = Number(data.habitDays) || 0;
-  const habitPct =
-    habitDays > 0 ? Math.min(100, Math.round((sum(days, 'habits') / habitDays) * 100)) : 0;
+  const habitPct = habitDays > 0 ? Math.min(100, Math.round((habitsDone / habitDays) * 100)) : 0;
+  const hasActivity = tasks + habitsDone + workouts > 0;
   const moodAvg = avg(days, 'mood');
   const energyAvg = avg(days, 'energy');
   const weightPoints = data.weights.map((w) => ({ date: w.date, value: w.weight }));
@@ -191,24 +206,32 @@ export default function Progress() {
           <span className="stat-label">Exercises logged, {range} days</span>
         </div>
         <div className="stat">
-          <span className="stat-num">{Math.round(sum(days, 'volume')).toLocaleString()}</span>
+          <span className="stat-num">{Math.round(volume).toLocaleString()}</span>
           <span className="stat-label">Training volume, {range} days</span>
         </div>
       </div>
 
       <section className="card">
         <h2>Daily follow-through</h2>
-        <div className="charts">
-          <Bars data={days} valueKey="tasks" label="Tasks completed each day" color="var(--ink)" />
-          <Bars data={days} valueKey="habits" label="Habits kept each day" color="var(--green)" />
-          <Bars data={days} valueKey="volume" label="Training volume each day" color="#9aa39b" />
-        </div>
+        {hasActivity ? (
+          <div className="charts">
+            <Bars data={days} valueKey="tasks" label="Tasks completed each day" color="var(--ink)" />
+            <Bars data={days} valueKey="habits" label="Habits kept each day" color="var(--green)" />
+            <Bars data={days} valueKey="volume" label="Training volume each day" color="#9aa39b" />
+          </div>
+        ) : (
+          <p className="empty">
+            Nothing logged yet in the last {range} days. Complete a task, keep a habit, or log a
+            workout and your progress shows up here.
+          </p>
+        )}
       </section>
 
       <div className="grid-2">
         <section className="card">
           <h2>Body weight</h2>
           <TrendChart
+            label="Body weight trend"
             points={weightPoints}
             emptyText="Add your body weight in the Daily check-in on the Today page to see the trend here."
           />
@@ -222,16 +245,22 @@ export default function Progress() {
               here once you log a few days.
             </p>
           ) : (
-            <div className="row wrap">
-              <div className="stat inline">
-                <span className="stat-num">{moodAvg === null ? '—' : `${moodAvg}/5`}</span>
-                <span className="stat-label">Average mood, {range} days</span>
+            <>
+              <div className="row wrap">
+                <div className="stat inline">
+                  <span className="stat-num">{moodAvg === null ? '—' : `${moodAvg}/5`}</span>
+                  <span className="stat-label">Average mood, {range} days</span>
+                </div>
+                <div className="stat inline">
+                  <span className="stat-num">{energyAvg === null ? '—' : `${energyAvg}/5`}</span>
+                  <span className="stat-label">Average energy, {range} days</span>
+                </div>
               </div>
-              <div className="stat inline">
-                <span className="stat-num">{energyAvg === null ? '—' : `${energyAvg}/5`}</span>
-                <span className="stat-label">Average energy, {range} days</span>
+              <div className="felt-charts">
+                <Bars data={days} valueKey="mood" label="Mood each day" color="var(--green)" compact />
+                <Bars data={days} valueKey="energy" label="Energy each day" color="#9aa39b" compact />
               </div>
-            </div>
+            </>
           )}
         </section>
       </div>
@@ -256,6 +285,8 @@ export default function Progress() {
               <p className="empty">Loading chart...</p>
             ) : (
               <TrendChart
+                side
+                label={`${exerciseName} trend`}
                 points={history.map((p) => ({ date: p.date, value: p.weight }))}
                 emptyText="No weighted sets logged for this exercise yet. Add a weight when you log it to see the chart."
               />
@@ -296,7 +327,7 @@ export default function Progress() {
                       <td data-label="Best weight">{e.best ? `${e.best} kg` : 'Bodyweight'}</td>
                       <td data-label="Last session">
                         {e.last
-                          ? `${e.last.sets} × ${e.last.reps}${e.last.weight ? ` at ${e.last.weight} kg` : ''} on ${e.last.date.slice(5)}`
+                          ? `${e.last.sets} × ${e.last.reps}${e.last.weight ? ` at ${e.last.weight} kg` : ''} on ${formatShortDate(e.last.date)}`
                           : '—'}
                       </td>
                       <td data-label="Change" className={change > 0 ? 'good' : ''}>

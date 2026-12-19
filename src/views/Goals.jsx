@@ -119,16 +119,18 @@ export default function Goals() {
 
         {g.description && <p className="goal-desc">{g.description}</p>}
 
-        <div>
-          <div className="progress-track" role="progressbar" aria-valuenow={pct} aria-valuemin="0" aria-valuemax="100">
-            <div className="progress-fill" style={{ width: `${pct}%` }} />
+        {(g.status === 'active' || total > 0) && (
+          <div>
+            <div className="progress-track" role="progressbar" aria-valuenow={pct} aria-valuemin="0" aria-valuemax="100">
+              <div className="progress-fill" style={{ width: `${pct}%` }} />
+            </div>
+            <p className="hint progress-note">
+              {total > 0
+                ? `${finished} of ${total} ${total === 1 ? 'milestone' : 'milestones'} done (${pct}%)`
+                : 'No milestones yet. Add steps to break this goal down.'}
+            </p>
           </div>
-          <p className="hint progress-note">
-            {total > 0
-              ? `${finished} of ${total} ${total === 1 ? 'milestone' : 'milestones'} done (${pct}%)`
-              : 'No milestones yet. Add steps to break this goal down.'}
-          </p>
-        </div>
+        )}
 
         <ul className="list">
           {g.milestones.map((m) => (
@@ -152,17 +154,19 @@ export default function Goals() {
           ))}
         </ul>
 
-        <form className="add-row" onSubmit={(e) => addMilestone(g.id, e)}>
-          <input
-            value={msDrafts[g.id] || ''}
-            onChange={(e) => setMsDrafts({ ...msDrafts, [g.id]: e.target.value })}
-            placeholder="Add a milestone"
-            aria-label={`Add a milestone for ${g.title}`}
-          />
-          <button className="btn soft" type="submit" disabled={!(msDrafts[g.id] || '').trim()}>
-            Add step
-          </button>
-        </form>
+        {g.status === 'active' && (
+          <form className="add-row" onSubmit={(e) => addMilestone(g.id, e)}>
+            <input
+              value={msDrafts[g.id] || ''}
+              onChange={(e) => setMsDrafts({ ...msDrafts, [g.id]: e.target.value })}
+              placeholder="Add a milestone"
+              aria-label={`Add a milestone for ${g.title}`}
+            />
+            <button className="btn soft" type="submit" disabled={!(msDrafts[g.id] || '').trim()}>
+              Add step
+            </button>
+          </form>
+        )}
       </article>
     );
   }
