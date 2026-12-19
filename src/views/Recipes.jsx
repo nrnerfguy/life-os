@@ -2,32 +2,40 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import Loading from '../Loading.jsx';
 
-const empty = { name: '', ingredients: '', instructions: '' };
-
-function lineCount(text) {
-  return text.split('\n').filter((line) => line.trim()).length;
-}
-
-function RecipeMeta({ recipe }) {
-  const parts = [];
-  const ing = lineCount(recipe.ingredients);
-  const steps = lineCount(recipe.instructions);
-  if (ing) parts.push(`${ing} ${ing === 1 ? 'ingredient' : 'ingredients'}`);
-  if (steps) parts.push(`${steps} ${steps === 1 ? 'step' : 'steps'}`);
-  if (parts.length === 0) return null;
-  return <p className="hint">{parts.join(', ')}</p>;
-}
+const MAIN_MACROS = [
+  { key: 'calories', label: 'Calories' },
+  { key: 'proteinContent', label: 'Protein' },
+  { key: 'carbohydrateContent', label: 'Carbs' },
+  { key: 'fatContent', label: 'Fat' },
+];
+const EXTRA_MACROS = [
+  { key: 'fiberContent', label: 'Fiber' },
+  { key: 'sugarContent', label: 'Sugar' },
+  { key: 'saturatedFatContent', label: 'Saturated fat' },
+  { key: 'transFatContent', label: 'Trans fat' },
+  { key: 'cholesterolContent', label: 'Cholesterol' },
+  { key: 'sodiumContent', label: 'Sodium' },
+  { key: 'servingSize', label: 'Serving size' },
+];
 
 export default function Recipes() {
   const [items, setItems] = useState(null);
+  const [selectedId, setSelectedId] = useState(null);
+  const [url, setUrl] = useState('');
+  const [importing, setImporting] = useState(false);
   const [error, setError] = useState('');
-  const [form, setForm] = useState(empty);
-  const [openId, setOpenId] = useState(null);
+  const [notice, setNotice] = useState('');
 
-  async function load() {
+  async function load(selectId) {
     try {
-      setItems(await api.get('/recipes'));
+      const list = await api.get('/recipes');
+      setItems(list);
       setError('');
+      setSelectedId((current) => {
+        if (selectId) return selectId;
+        if (current && list.some((recipe) => recipe.id === current)) return current;
+        return list[0]?.id ?? null;
+      });
     } catch (err) {
       setError(err.message);
     }
@@ -37,21 +45,34 @@ export default function Recipes() {
     load();
   }, []);
 
-  async function submit(e) {
+  async function importRecipe(e) {
     e.preventDefault();
-    if (!form.name.trim()) return;
+    const link = url.trim();
+    if (!link) return;
+    setImporting(true);
     setError('');
+    setNotice('');
     try {
-      await api.post('/recipes', form);
-      setForm(empty);
-      await load();
+      const res = await api.post('/recipes/import', { url: link });
+      await load(res.recipe.id);
+      setSelectedId(res.recipe.id);
+      setUrl('');
+      setNotice(
+        res.existed
+          ? 'That recipe is already in your book. It is open now.'
+          : 'Recipe saved to your book.'
+      );
     } catch (err) {
       setError(err.message);
+    } finally {
+      setImporting(false);
     }
   }
 
   async function remove(id, name) {
-    if (!window.confirm(`Delete the recipe "${name}"? Meals that use it stay on your plan.`)) return;
+    if (!window.confirm(`Remove “${name}” from your recipe book?`)) return;
+    setError('');
+    setNotice('');
     try {
       await api.del(`/recipes/${id}`);
       await load();
@@ -63,9 +84,34 @@ export default function Recipes() {
   if (!items) {
     return (
       <div className="view">
-        {error ? <div className="alert">{error}</div> : <Loading />}
+        {error ? (
+          <div className="alert">
+            {error}{' '}
+            <button className="btn ghost small" onClick={() => load()}>
+              Try again
+            </button>
+          </div>
+        ) : (
+          <Loading />
+        )}
       </div>
     );
+  }
+
+  const selected = items.find((recipe) => recipe.id === selectedId) || null;
+  const nutrition = selected?.nutrition || {};
+  const extraMacros = EXTRA_MACROS.filter((field) => nutrition[field.key]);
+  const hasAnyMacro =
+    MAIN_MACROS.some((field) => nutrition[field.key]) || extraMacros.length > 0;
+
+  function macroSummary(recipe) {
+    const n = recipe.nutrition || {};
+    const parts = [];
+    if (n.calories) parts.push(n.calories);
+    if (n.proteinContent) parts.push(`Protein ${n.proteinContent}`);
+    if (n.carbohydrateContent) parts.push(`Carbs ${n.carbohydrateContent}`);
+    if (n.fatContent) parts.push(`Fat ${n.fatContent}`);
+    return parts.slice(0, 3).join(' · ');
   }
 
   return (
@@ -73,99 +119,187 @@ export default function Recipes() {
       <header className="view-head">
         <div>
           <h1 className="view-title">Recipes</h1>
-          <p className="view-sub">Save the meals you cook, then pick them when you plan your day.</p>
+          <p className="view-sub">
+            Paste a recipe link. Life OS builds a page with the ingredients, macros and photo the
+            site publishes.
+          </p>
         </div>
       </header>
 
-      {error && <div className="alert">{error}</div>}
+      {error && (
+        <div className="alert" role="alert">
+          {error}
+        </div>
+      )}
+
+      <section className="card">
+        <h2>Add from a link</h2>
+        <form className="add-row" onSubmit={importRecipe}>
+          <input
+            type="url"
+            className="grow"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://example.com/best-recipe"
+            aria-label="Recipe link"
+            disabled={importing}
+          />
+          <button className="btn primary" type="submit" disabled={importing || !url.trim()}>
+            {importing ? 'Reading the page…' : 'Add recipe'}
+          </button>
+        </form>
+        <p className="hint">
+          Life OS only uses the recipe data a website publishes for machines (its structured
+          recipe data: name, ingredients, steps, nutrition, photo). It does not guess. If a site
+          has none, Life OS says so and saves nothing.
+        </p>
+      </section>
+
+      {notice && (
+        <div className="alert success" role="status">
+          {notice}
+        </div>
+      )}
 
       <div className="recipes-layout">
-        <section className="card">
-          <h2>Add a recipe</h2>
-          <form className="stack-form" onSubmit={submit}>
-            <label className="field">
-              <span>Name</span>
-              <input
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder="e.g. Chicken rice bowl"
-              />
-            </label>
-            <label className="field">
-              <span>Ingredients, one per line</span>
-              <textarea
-                rows={5}
-                value={form.ingredients}
-                onChange={(e) => setForm({ ...form, ingredients: e.target.value })}
-                placeholder={'200g chicken breast\n1 cup rice\nHot sauce'}
-              />
-            </label>
-            <label className="field">
-              <span>Steps</span>
-              <textarea
-                rows={5}
-                value={form.instructions}
-                onChange={(e) => setForm({ ...form, instructions: e.target.value })}
-                placeholder={'1. Cook the rice.\n2. Pan fry the chicken.'}
-              />
-            </label>
-            <div>
-              <button className="btn primary" type="submit" disabled={!form.name.trim()}>
-                Save recipe
-              </button>
-            </div>
-          </form>
-        </section>
-
-        <div className="recipe-list">
+        <div className="recipe-list" aria-label="Recipe book">
           {items.length === 0 && (
             <div className="card empty-card">
-              <p>No recipes saved yet. Add your first recipe and it will show up here.</p>
+              <p>
+                No recipes yet. Paste your first link above and the recipe page shows up here.
+              </p>
             </div>
           )}
-          {items.map((r) => (
-            <article className="card recipe-card" key={r.id}>
-              <div className="card-head">
-                <h2>{r.name}</h2>
-                <button
-                  className="icon-btn"
-                  onClick={() => remove(r.id, r.name)}
-                  aria-label={`Delete recipe: ${r.name}`}
-                >
-                  ×
-                </button>
-              </div>
-              <RecipeMeta recipe={r} />
-              <div>
-                <button
-                  className="btn soft small"
-                  onClick={() => setOpenId(openId === r.id ? null : r.id)}
-                  aria-expanded={openId === r.id}
-                >
-                  {openId === r.id ? 'Hide recipe' : 'View recipe'}
-                </button>
-              </div>
-              {openId === r.id && (
-                <div className="recipe-body">
-                  {r.ingredients && (
-                    <div>
-                      <h3 className="sub">Ingredients</h3>
-                      <pre>{r.ingredients}</pre>
-                    </div>
-                  )}
-                  {r.instructions && (
-                    <div>
-                      <h3 className="sub">Steps</h3>
-                      <pre>{r.instructions}</pre>
-                    </div>
-                  )}
-                  {!r.ingredients && !r.instructions && (
-                    <p className="empty">This recipe only has a name so far.</p>
-                  )}
-                </div>
+          {items.map((recipe) => (
+            <button
+              type="button"
+              key={recipe.id}
+              className={`recipe-index ${selectedId === recipe.id ? 'active' : ''}`}
+              onClick={() => setSelectedId(recipe.id)}
+              aria-pressed={selectedId === recipe.id}
+            >
+              {recipe.image_url ? (
+                <img className="recipe-thumb" src={recipe.image_url} alt="" loading="lazy" />
+              ) : (
+                <span className="recipe-thumb placeholder">No photo</span>
               )}
-            </article>
+              <span className="recipe-index-copy">
+                <span className="recipe-index-name">{recipe.name}</span>
+                <span className="recipe-index-site">{recipe.site_name || 'Recipe'}</span>
+                <span className="recipe-index-macros">
+                  {macroSummary(recipe) || 'Macros not listed'}
+                </span>
+              </span>
+            </button>
           ))}
+        </div>
+
+        <div className="recipe-detail">
+          {!selected ? (
+            <div className="card empty-card">
+              <p>Pick a recipe on the left, or paste a new link above to add one.</p>
+            </div>
+          ) : (
+            <article className="card recipe-page">
+              <div className="recipe-page-head">
+                <div>
+                  <span className="eyebrow">{selected.site_name || 'Recipe'}</span>
+                  <h2 className="recipe-page-title">{selected.name}</h2>
+                </div>
+                <div className="row tight">
+                  <a
+                    className="btn ghost small"
+                    href={selected.source_url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Open original ↗
+                  </a>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => remove(selected.id, selected.name)}
+                    aria-label={`Delete recipe: ${selected.name}`}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              {selected.image_url ? (
+                <img className="recipe-hero" src={selected.image_url} alt={selected.name} />
+              ) : (
+                <div className="recipe-hero placeholder">No photo was listed on the site.</div>
+              )}
+
+              <div className="recipe-meta">
+                {selected.servings && (
+                  <span className="tag">
+                    {/^\d+$/.test(selected.servings.trim())
+                      ? `Serves ${selected.servings.trim()}`
+                      : selected.servings}
+                  </span>
+                )}
+                <span className="tag">
+                  {selected.ingredients.length}{' '}
+                  {selected.ingredients.length === 1 ? 'ingredient' : 'ingredients'}
+                </span>
+                {selected.steps.length > 0 && (
+                  <span className="tag">
+                    {selected.steps.length} {selected.steps.length === 1 ? 'step' : 'steps'}
+                  </span>
+                )}
+              </div>
+
+              <section>
+                <h3 className="sub">Macros</h3>
+                <div className="macro-grid">
+                  {MAIN_MACROS.map((field) => (
+                    <div
+                      className={`macro-tile ${nutrition[field.key] ? '' : 'empty'}`}
+                      key={field.key}
+                    >
+                      <span className="macro-label">{field.label}</span>
+                      <span className="macro-value">{nutrition[field.key] || 'Not listed'}</span>
+                    </div>
+                  ))}
+                </div>
+                {extraMacros.length > 0 && (
+                  <p className="macro-extra">
+                    {extraMacros.map((field) => `${field.label}: ${nutrition[field.key]}`).join(' · ')}
+                  </p>
+                )}
+                <p className="hint">
+                  {hasAnyMacro
+                    ? `Values exactly as listed on ${selected.site_name || 'the site'}. Missing values are not estimated.`
+                    : 'The site did not list nutrition for this recipe. Life OS does not estimate it.'}
+                </p>
+              </section>
+
+              <div className="recipe-columns">
+                <section>
+                  <h3 className="sub">Ingredients</h3>
+                  <ul className="ingredients">
+                    {selected.ingredients.map((line, index) => (
+                      <li key={index}>{line}</li>
+                    ))}
+                  </ul>
+                </section>
+                <section>
+                  <h3 className="sub">Method</h3>
+                  {selected.steps.length === 0 ? (
+                    <p className="empty">The site did not list steps for this recipe.</p>
+                  ) : (
+                    <ol className="steps">
+                      {selected.steps.map((line, index) => (
+                        <li key={index}>{line}</li>
+                      ))}
+                    </ol>
+                  )}
+                </section>
+              </div>
+            </article>
+          )}
         </div>
       </div>
     </div>

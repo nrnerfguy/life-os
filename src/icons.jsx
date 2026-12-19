@@ -18,18 +18,10 @@ export const IconToday = () => (
   </svg>
 );
 
-export const IconWeek = () => (
+export const IconTracker = () => (
   <svg {...base}>
-    <rect x="3" y="4" width="18" height="18" rx="3" />
-    <path d="M3 10h18M8 2v4M16 2v4M8 14h2M14 14h2M8 18h2M14 18h2" />
-  </svg>
-);
-
-export const IconGoals = () => (
-  <svg {...base}>
-    <circle cx="12" cy="12" r="9" />
-    <circle cx="12" cy="12" r="5" />
-    <circle cx="12" cy="12" r="1" />
+    <rect x="3" y="3" width="18" height="18" rx="3" />
+    <path d="M3 9h18M3 15h18M9 3v18M15 3v18" />
   </svg>
 );
 
@@ -43,12 +35,6 @@ export const IconRecipe = () => (
   <svg {...base}>
     <path d="M4 3v7a2 2 0 0 0 2 2v9M8 3v7M6 3v7" />
     <path d="M17 3c-1.5 0-3 2-3 6s1 5 3 5v7" />
-  </svg>
-);
-
-export const IconProgress = () => (
-  <svg {...base}>
-    <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />
   </svg>
 );
 

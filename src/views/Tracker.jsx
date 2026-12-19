@@ -1,0 +1,649 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { api, localDate, formatLongDate, formatShortDate } from '../api.js';
+import Loading from '../Loading.jsx';
+import ErrorCard from '../ErrorCard.jsx';
+
+const RANGES = [7, 30, 90];
+const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+
+function monthLabel(month) {
+  const [y, m] = month.split('-').map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+}
+
+function shiftMonth(month, delta) {
+  const [y, m] = month.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function weekdayLetter(date) {
+  const [y, m, d] = date.split('-').map(Number);
+  return WEEKDAY_LETTERS[new Date(y, m - 1, d).getDay()];
+}
+
+function dayNum(date) {
+  return Number(date.slice(8, 10));
+}
+
+function PctBars({ days }) {
+  const dense = days.length > 45;
+  return (
+    <div>
+      <div
+        className="bars pct-bars"
+        style={{ gap: dense ? 1 : undefined }}
+        role="img"
+        aria-label="Daily completion percentage"
+      >
+        {days.map((day) => {
+          const tip = `${formatShortDate(day.date)}: ${day.pct}% (${day.done} of ${day.total})${day.rating ? ` · rated ${day.rating}/10` : ''}`;
+          return (
+            <div className="bar-col" key={day.date} title={tip}>
+              <div
+                className="bar"
+                style={{
+                  height: `${day.pct}%`,
+                  background: day.pct > 0 ? 'var(--green)' : undefined,
+                }}
+              />
+            </div>
+          );
+        })}
+      </div>
+      <div className="bar-axis">
+        <span>{formatShortDate(days[0].date)}</span>
+        <span>{formatShortDate(days[days.length - 1].date)}</span>
+      </div>
+    </div>
+  );
+}
+
+export default function Tracker() {
+  const today = localDate();
+  const currentMonth = today.slice(0, 7);
+
+  const [month, setMonth] = useState(currentMonth);
+  const [selected, setSelected] = useState(today);
+  const [data, setData] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [error, setError] = useState('');
+  const [version, setVersion] = useState(0);
+  const [busy, setBusy] = useState('');
+
+  const [planEditor, setPlanEditor] = useState(null);
+  const [planError, setPlanError] = useState('');
+  const [planSaving, setPlanSaving] = useState(false);
+
+  const [rating, setRating] = useState(null);
+  const [note, setNote] = useState('');
+  const [metaDirty, setMetaDirty] = useState(false);
+  const [metaSaving, setMetaSaving] = useState(false);
+  const [metaFlash, setMetaFlash] = useState('');
+  const metaKeyRef = useRef('');
+
+  const [range, setRange] = useState(30);
+  const [progress, setProgress] = useState(null);
+  const [progressError, setProgressError] = useState('');
+
+  useEffect(() => {
+    let live = true;
+    api
+      .get(`/tracker?month=${month}`)
+      .then((res) => {
+        if (!live) return;
+        setData(res);
+        setLoadError('');
+      })
+      .catch((err) => {
+        if (live) setLoadError(err.message);
+      });
+    return () => {
+      live = false;
+    };
+  }, [month, version]);
+
+  useEffect(() => {
+    let live = true;
+    api
+      .get(`/habit-progress?days=${range}`)
+      .then((res) => {
+        if (!live) return;
+        setProgress(res);
+        setProgressError('');
+      })
+      .catch((err) => {
+        if (live) setProgressError(err.message);
+      });
+    return () => {
+      live = false;
+    };
+  }, [range, version]);
+
+  // Load the rating and note for the selected day. Drafts stay put when other
+  // parts of the grid reload for the same day.
+  useEffect(() => {
+    if (!data || data.month !== month) return;
+    const key = `${month}|${selected || ''}`;
+    if (metaKeyRef.current === key) return;
+    metaKeyRef.current = key;
+    setMetaFlash('');
+    setMetaDirty(false);
+    if (!selected) {
+      setRating(null);
+      setNote('');
+      return;
+    }
+    const meta = data.meta[selected] || { rating: null, note: '' };
+    setRating(meta.rating ?? null);
+    setNote(meta.note || '');
+  }, [data, month, selected]);
+
+  const doneLookup = useMemo(() => {
+    if (!data) return new Map();
+    return new Map(Object.entries(data.done).map(([date, keys]) => [date, new Set(keys)]));
+  }, [data]);
+
+  const groups = useMemo(() => {
+    if (!data) return [];
+    return data.groups.map((group) => ({
+      ...group,
+      habits: data.habits.filter((habit) => habit.group === group.key),
+    }));
+  }, [data]);
+
+  if (!data || data.month !== month) {
+    if (loadError) {
+      return (
+        <ErrorCard title="Could not load the tracker" message={loadError}>
+          <button className="btn primary" onClick={() => setVersion((v) => v + 1)}>
+            Try again
+          </button>
+        </ErrorCard>
+      );
+    }
+    return (
+      <div className="view">
+        <Loading />
+      </div>
+    );
+  }
+
+  function goMonth(delta) {
+    const next = shiftMonth(month, delta);
+    if (next > currentMonth) return;
+    setMonth(next);
+    setSelected(next === currentMonth ? today : null);
+    setPlanEditor(null);
+    setError('');
+  }
+
+  function goThisMonth() {
+    setMonth(currentMonth);
+    setSelected(today);
+    setPlanEditor(null);
+    setError('');
+  }
+
+  function selectDay(date) {
+    if (date > today) return;
+    setSelected(date);
+    if (planEditor && planEditor.date !== date) setPlanEditor(null);
+  }
+
+  async function toggle(date, key) {
+    setError('');
+    setBusy(`${date}|${key}`);
+    try {
+      await api.post('/tracker/toggle', { date, habit: key });
+      setVersion((v) => v + 1);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  function openPlan(date) {
+    if (date > today) return;
+    const existing = data.plans[date] || [];
+    const items = [1, 2, 3].map((slot) => existing.find((item) => item.slot === slot)?.title || '');
+    setSelected(date);
+    setPlanError('');
+    setPlanEditor({ date, items });
+  }
+
+  async function savePlan(e) {
+    e.preventDefault();
+    if (!planEditor) return;
+    setPlanSaving(true);
+    setPlanError('');
+    try {
+      await api.put('/plans', { date: planEditor.date, items: planEditor.items });
+      setPlanEditor(null);
+      setVersion((v) => v + 1);
+    } catch (err) {
+      setPlanError(err.message);
+    } finally {
+      setPlanSaving(false);
+    }
+  }
+
+  async function saveMeta(e) {
+    e.preventDefault();
+    if (!selected) return;
+    setMetaSaving(true);
+    setError('');
+    setMetaFlash('');
+    try {
+      await api.put('/day-meta', { date: selected, rating, note });
+      setMetaDirty(false);
+      setMetaFlash('Saved');
+      setVersion((v) => v + 1);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setMetaSaving(false);
+    }
+  }
+
+  const firstEmpty = planEditor
+    ? planEditor.items.findIndex((value) => !value.trim())
+    : -1;
+
+  return (
+    <div className="view">
+      <header className="view-head">
+        <div>
+          <h1 className="view-title">Habit Tracker</h1>
+          <p className="view-sub">
+            Tick each day like your paper tracker. Click a Plan cell to set the 3 things for that
+            day.
+          </p>
+        </div>
+        <div className="month-nav">
+          <button
+            type="button"
+            className="btn ghost small"
+            onClick={() => goMonth(-1)}
+            aria-label="Previous month"
+          >
+            ←
+          </button>
+          <span className="month-label">{monthLabel(month)}</span>
+          <button
+            type="button"
+            className="btn ghost small"
+            onClick={() => goMonth(1)}
+            aria-label="Next month"
+            disabled={month >= currentMonth}
+          >
+            →
+          </button>
+          {month !== currentMonth && (
+            <button type="button" className="btn soft small" onClick={goThisMonth}>
+              This month
+            </button>
+          )}
+        </div>
+      </header>
+
+      {error && <div className="alert">{error}</div>}
+
+      <section className="card tracker-card">
+        <div className="card-head">
+          <h2>Daily grid</h2>
+          <div className="row wrap">
+            {month === currentMonth && (
+              <span className="today-chip">
+                Today {data.pct[today] ?? 0}% · {data.done[today]?.length || 0}/{data.total}
+              </span>
+            )}
+            <span className="hint">Click a cell to tick it. The × mark means done.</span>
+          </div>
+        </div>
+
+        {planEditor && (
+          <form className="plan-editor" onSubmit={savePlan}>
+            <div className="plan-editor-head">
+              <div>
+                <span className="eyebrow">Plan for {formatLongDate(planEditor.date)}</span>
+                <p className="hint">
+                  These 3 things go to your daily to-do list on the Dashboard. Tick Complete Task
+                  #1–#3 as you finish them.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setPlanEditor(null)}
+                aria-label="Close plan editor"
+              >
+                ×
+              </button>
+            </div>
+            <div className="plan-inputs">
+              {planEditor.items.map((value, index) => (
+                <label className="plan-input" key={index}>
+                  <span className="plan-num">{index + 1}</span>
+                  <input
+                    value={value}
+                    maxLength={300}
+                    autoFocus={index === firstEmpty}
+                    onChange={(e) => {
+                      const next = [...planEditor.items];
+                      next[index] = e.target.value;
+                      setPlanEditor({ ...planEditor, items: next });
+                    }}
+                    placeholder={`Thing ${index + 1} to finish`}
+                    aria-label={`Plan item ${index + 1}`}
+                  />
+                </label>
+              ))}
+            </div>
+            {planError && <div className="alert">{planError}</div>}
+            <div className="row wrap">
+              <button className="btn primary" type="submit" disabled={planSaving}>
+                {planSaving ? 'Saving…' : 'Save plan'}
+              </button>
+              <button type="button" className="btn ghost" onClick={() => setPlanEditor(null)}>
+                Cancel
+              </button>
+              <span className="hint">Clear a box and save to remove that task.</span>
+            </div>
+          </form>
+        )}
+
+        <div className="tracker-scroll">
+          <table className="tracker-table">
+            <colgroup>
+              <col className="t-label-col" />
+              {data.days.map((date) => (
+                <col key={date} />
+              ))}
+            </colgroup>
+            <thead>
+              <tr>
+                <th className="t-label" scope="col">
+                  Habit
+                </th>
+                {data.days.map((date) => {
+                  const future = date > today;
+                  const isToday = date === today;
+                  const isSelected = date === selected;
+                  return (
+                    <th
+                      key={date}
+                      scope="col"
+                      className={`t-day-col ${isToday ? 'is-today' : ''} ${isSelected ? 'is-selected' : ''}`}
+                    >
+                      <button
+                        type="button"
+                        className="t-day"
+                        onClick={() => selectDay(date)}
+                        disabled={future}
+                        aria-label={formatLongDate(date)}
+                        aria-pressed={isSelected}
+                      >
+                        <span className="t-weekday">{weekdayLetter(date)}</span>
+                        <span className="t-num">{dayNum(date)}</span>
+                      </button>
+                    </th>
+                  );
+                })}
+              </tr>
+              <tr className="t-pct-row">
+                <th className="t-label" scope="row">
+                  Day %
+                </th>
+                {data.days.map((date) => (
+                  <td
+                    key={date}
+                    className={`t-pct ${date === today ? 'is-today' : ''} ${date === selected ? 'is-selected' : ''}`}
+                  >
+                    {data.pct[date] === null ? '' : `${data.pct[date]}%`}
+                  </td>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {groups.map((group) => (
+                <React.Fragment key={group.key}>
+                  <tr className="t-group">
+                    <th colSpan={data.days.length + 1} scope="colgroup">
+                      <span>{group.label}</span>
+                    </th>
+                  </tr>
+                  {group.habits.map((habit) => (
+                    <tr key={habit.key}>
+                      <th scope="row" className="t-habit">
+                        {habit.label}
+                      </th>
+                      {data.days.map((date) => {
+                        const future = date > today;
+                        const isDone = doneLookup.get(date)?.has(habit.key) || false;
+                        const isToday = date === today;
+                        const isSelected = date === selected;
+                        const tdClass = `${isToday ? 'is-today' : ''} ${isSelected ? 'is-selected' : ''}`;
+
+                        if (habit.special === 'photo') {
+                          return (
+                            <td key={date} className={`t-cell-wrap ${tdClass}`}>
+                              <span
+                                className={`t-cell static ${isDone ? 'on' : ''}`}
+                                title={`Automatic: a photo saved in ${data.photo.folder} on this day marks it done.`}
+                                aria-label={`Daily Photo, ${formatLongDate(date)}: ${isDone ? 'done' : 'not done'}`}
+                              >
+                                {isDone ? '×' : ''}
+                              </span>
+                            </td>
+                          );
+                        }
+
+                        if (habit.special === 'plan') {
+                          return (
+                            <td key={date} className={`t-cell-wrap ${tdClass}`}>
+                              <button
+                                type="button"
+                                className={`t-cell plan ${isDone ? 'on' : ''}`}
+                                disabled={future}
+                                onClick={() => openPlan(date)}
+                                title={
+                                  future
+                                    ? 'You cannot plan a future day.'
+                                    : isDone
+                                      ? 'Edit the plan for this day'
+                                      : 'Click to plan 3 things'
+                                }
+                                aria-label={`Plan, ${formatLongDate(date)}: ${isDone ? 'set' : 'not set'}. Open planner.`}
+                              >
+                                {isDone ? '×' : <span className="plan-hint" aria-hidden="true">+</span>}
+                              </button>
+                            </td>
+                          );
+                        }
+
+                        return (
+                          <td key={date} className={`t-cell-wrap ${tdClass}`}>
+                            <button
+                              type="button"
+                              className={`t-cell ${isDone ? 'on' : ''}`}
+                              disabled={future || busy === `${date}|${habit.key}`}
+                              onClick={() => toggle(date, habit.key)}
+                              aria-pressed={isDone}
+                              aria-label={`${habit.label}, ${formatLongDate(date)}: ${isDone ? 'done' : 'not done'}`}
+                            >
+                              {isDone ? '×' : ''}
+                            </button>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </React.Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="hint">
+          Daily Photo ticks by itself when an image file for that day is in{' '}
+          <code>{data.photo.folder}</code>
+          {data.photo.exists ? '' : ' (the folder does not exist yet)'}.
+        </p>
+      </section>
+
+      <section className="card">
+        <div className="card-head">
+          <h2>{selected ? `Rate ${formatLongDate(selected)}` : 'Day rating & note'}</h2>
+          {selected && (
+            <span className="hint">
+              {data.done[selected]?.length || 0} of {data.total} tasks done that day
+            </span>
+          )}
+        </div>
+        {!selected ? (
+          <p className="empty">Click a day in the grid to give it a rating and a note.</p>
+        ) : (
+          <form className="stack-form" onSubmit={saveMeta}>
+            <div className="field">
+              <span>Overall rating for the day</span>
+              <div className="rating" role="group" aria-label="Day rating from 1 to 10">
+                {Array.from({ length: 10 }, (_, i) => i + 1).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`rating-btn ${rating === value ? 'on' : ''}`}
+                    onClick={() => {
+                      setRating(rating === value ? null : value);
+                      setMetaDirty(true);
+                      setMetaFlash('');
+                    }}
+                    aria-pressed={rating === value}
+                    title={`${value} of 10`}
+                  >
+                    {value}
+                  </button>
+                ))}
+                {rating ? <span className="rating-label">{rating}/10</span> : null}
+              </div>
+            </div>
+            <label className="field">
+              <span>Note (optional)</span>
+              <textarea
+                rows={3}
+                value={note}
+                onChange={(e) => {
+                  setNote(e.target.value);
+                  setMetaDirty(true);
+                  setMetaFlash('');
+                }}
+                placeholder="How did the day go? What helped, what would you change?"
+              />
+            </label>
+            <div className="row wrap">
+              <button className="btn primary" type="submit" disabled={metaSaving || !metaDirty}>
+                {metaSaving ? 'Saving…' : 'Save day'}
+              </button>
+              {metaFlash && <span className="ok">{metaFlash}</span>}
+              <span className="hint">Click the same number again to clear the rating.</span>
+            </div>
+          </form>
+        )}
+      </section>
+
+      <header className="progress-head">
+        <div>
+          <h2 className="section-title">Progress</h2>
+          <p className="view-sub">
+            Percentages of the {data.total} daily tasks you complete, and how steady you are.
+          </p>
+        </div>
+        <div className="segmented" role="group" aria-label="Time range">
+          {RANGES.map((r) => (
+            <button
+              key={r}
+              type="button"
+              className={range === r ? 'on' : ''}
+              onClick={() => setRange(r)}
+              aria-pressed={range === r}
+            >
+              {r} days
+            </button>
+          ))}
+        </div>
+      </header>
+
+      {progressError && <div className="alert">{progressError}</div>}
+
+      {!progress ? (
+        <div className="card empty-card">
+          <p>Loading progress…</p>
+        </div>
+      ) : (
+        <>
+          <div className="stat-row">
+            <div className="stat">
+              <span className="stat-num">{progress.average}%</span>
+              <span className="stat-label">
+                Average day, last {progress.days.length}{' '}
+                {progress.days.length === 1 ? 'day' : 'days'}
+              </span>
+            </div>
+            <div className="stat">
+              <span className="stat-num">{progress.streak}</span>
+              <span className="stat-label">Day streak</span>
+            </div>
+            <div className="stat">
+              <span className="stat-num">{progress.trackedDays}</span>
+              <span className="stat-label">Days with a tick</span>
+            </div>
+            <div className="stat">
+              <span className="stat-num">{progress.perfectDays}</span>
+              <span className="stat-label">Perfect days (100%)</span>
+            </div>
+          </div>
+
+          <section className="card">
+            <div className="card-head">
+              <h2>Daily completion</h2>
+              <span className="hint">Each bar is one day. Hover for the numbers.</span>
+            </div>
+            <PctBars days={progress.days} />
+          </section>
+
+          <section className="card">
+            <div className="card-head">
+              <h2>Consistency by habit</h2>
+              <span className="hint">Share of days each task was done</span>
+            </div>
+            <div className="consistency">
+              {data.groups.map((group) => (
+                <div className="consistency-group" key={group.key}>
+                  <div className="consistency-title">{group.label}</div>
+                  {progress.habits
+                    .filter((habit) => habit.group === group.key)
+                    .map((habit) => (
+                      <div className="consistency-row" key={habit.key}>
+                        <span className="consistency-label">{habit.label}</span>
+                        <div
+                          className="consistency-track"
+                          role="img"
+                          aria-label={`${habit.label}: ${habit.pct}% of days`}
+                        >
+                          <div className="consistency-fill" style={{ width: `${habit.pct}%` }} />
+                        </div>
+                        <span className="consistency-num">{habit.pct}%</span>
+                        <span className="consistency-count">
+                          {habit.done}/{habit.possible}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              ))}
+            </div>
+          </section>
+        </>
+      )}
+    </div>
+  );
+}

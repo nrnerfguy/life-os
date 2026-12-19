@@ -1,398 +1,609 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { api, localDate, formatLongDate } from '../api.js';
+import React, { useEffect, useRef, useState } from 'react';
+import { api, localDate, formatShortDate } from '../api.js';
 import Loading from '../Loading.jsx';
+import ErrorCard from '../ErrorCard.jsx';
 
-const emptyItem = { exercise: '', sets: '3', reps: '10', weight: '' };
+function formatDayOption(date, place) {
+  const [y, m, d] = date.split('-').map(Number);
+  const label = new Date(y, m - 1, d).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  return place ? `${label} · ${place}` : label;
+}
 
-export default function Workouts() {
-  const [items, setItems] = useState(null);
-  const [routines, setRoutines] = useState([]);
-  const [exerciseNames, setExerciseNames] = useState([]);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const noticeTimer = useRef(null);
-
-  const [date, setDate] = useState(localDate());
-  const [exercise, setExercise] = useState('');
-  const [sets, setSets] = useState('3');
-  const [reps, setReps] = useState('10');
-  const [weight, setWeight] = useState('');
-  const [notes, setNotes] = useState('');
-
-  const [routineName, setRoutineName] = useState('');
-  const [routineItems, setRoutineItems] = useState([{ ...emptyItem }]);
-
-  function flash(message) {
-    setNotice(message);
-    clearTimeout(noticeTimer.current);
-    noticeTimer.current = setTimeout(() => setNotice(''), 7000);
+function timeOf(iso) {
+  try {
+    return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  } catch {
+    return '';
   }
+}
 
-  async function load() {
+function weightText(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return String(value ?? '');
+  return Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100);
+}
+
+// Points for one exercise, oldest first. Only cells with a number are charted.
+function seriesFor(days, exercise) {
+  const points = [];
+  for (const day of days || []) {
+    const entry = day.entries?.[exercise];
+    if (entry && typeof entry.weight === 'number') {
+      points.push({
+        date: day.date,
+        weight: entry.weight,
+        reps: entry.reps,
+        text: entry.text,
+      });
+    }
+  }
+  points.sort((a, b) => a.date.localeCompare(b.date));
+  return points;
+}
+
+function LineChart({ points }) {
+  const W = 680;
+  const H = 190;
+  const PAD_X = 28;
+  const PAD_Y = 22;
+  const vals = points.map((p) => p.weight);
+  let min = Math.min(...vals);
+  let max = Math.max(...vals);
+  if (min === max) {
+    min -= 5;
+    max += 5;
+  }
+  const pad = (max - min) * 0.12;
+  min -= pad;
+  max += pad;
+  const x = (i) => (points.length === 1 ? W / 2 : PAD_X + (i * (W - 2 * PAD_X)) / (points.length - 1));
+  const y = (v) => H - PAD_Y - ((v - min) / (max - min)) * (H - 2 * PAD_Y);
+  const line = points.map((p, i) => `${x(i)},${y(p.weight)}`).join(' ');
+
+  return (
+    <svg
+      className="line-chart"
+      viewBox={`0 0 ${W} ${H}`}
+      role="img"
+      aria-label="Weight progress over time"
+    >
+      {points.length > 1 && (
+        <polyline
+          points={line}
+          fill="none"
+          stroke="var(--green)"
+          strokeWidth="2.5"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+        />
+      )}
+      {points.map((p, i) => (
+        <circle key={`${p.date}-${i}`} cx={x(i)} cy={y(p.weight)} r="4.5">
+          <title>{`${formatDayOption(p.date, '')}: ${p.weight} lbs${p.reps ? ` × ${p.reps} reps` : ''}`}</title>
+        </circle>
+      ))}
+    </svg>
+  );
+}
+
+const CONNECT_STEPS = (
+  <ol className="steps-list">
+    <li>
+      Go to{' '}
+      <a href="https://www.notion.so/my-integrations" target="_blank" rel="noreferrer">
+        notion.so/my-integrations
+      </a>{' '}
+      and click <strong>New integration</strong>. Name it Life OS and pick your workspace.
+    </li>
+    <li>
+      Open the integration and copy its <strong>Internal Integration Secret</strong>.
+    </li>
+    <li>
+      In Notion, open your <strong>Workout Weight</strong> page, click <strong>•••</strong> at the
+      top right, open <strong>Connections</strong>, and add the Life OS integration.
+    </li>
+    <li>
+      In Life OS, open <strong>Settings</strong> and paste the secret into the Notion box.
+    </li>
+  </ol>
+);
+
+export default function Workouts({ goTo }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState('');
+  const [form, setForm] = useState({
+    date: localDate(),
+    place: '',
+    exercise: '',
+    weight: '',
+    reps: '',
+  });
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [flash, setFlash] = useState('');
+  const [viewDay, setViewDay] = useState('');
+  const [progressExercise, setProgressExercise] = useState('');
+  const formRef = useRef(null);
+  const flashTimer = useRef(null);
+
+  async function load(quiet = false) {
+    if (quiet) setSyncing(true);
+    else setLoading(true);
     try {
-      const [workouts, routineList] = await Promise.all([
-        api.get('/workouts'),
-        api.get('/routines'),
-      ]);
-      setItems(workouts);
-      setRoutines(routineList);
+      const res = await api.get('/notion/workouts');
+      setData(res);
       setError('');
     } catch (err) {
       setError(err.message);
+    } finally {
+      setLoading(false);
+      setSyncing(false);
     }
   }
 
   useEffect(() => {
     load();
-    api
-      .get('/exercises')
-      .then(setExerciseNames)
-      .catch(() => {});
-    return () => clearTimeout(noticeTimer.current);
+    return () => clearTimeout(flashTimer.current);
   }, []);
 
-  async function submit(e) {
-    e.preventDefault();
-    if (!exercise.trim()) return;
-    setError('');
-    try {
-      const res = await api.post('/workouts', {
-        date,
-        exercise,
-        sets: Number(sets) || 0,
-        reps: Number(reps) || 0,
-        weight: Number(weight) || 0,
-        notes,
-      });
-      if (res.pr?.isRecord) {
-        flash(
-          res.pr.previousBest
-            ? `New personal record: ${res.exercise} at ${res.weight} kg. Your old best was ${res.pr.previousBest} kg.`
-            : `First record logged: ${res.exercise} at ${res.weight} kg.`
-        );
-      }
-      setExercise('');
-      setWeight('');
-      setNotes('');
-      await load();
-      api.get('/exercises').then(setExerciseNames).catch(() => {});
-    } catch (err) {
-      setError(err.message);
-    }
-  }
+  useEffect(() => {
+    if (!data || !data.configured || !Array.isArray(data.days)) return;
+    setViewDay((current) =>
+      current && data.days.some((day) => day.date === current)
+        ? current
+        : data.days.length > 0
+          ? data.days[data.days.length - 1].date
+          : ''
+    );
+    const used = data.exercises
+      .map((name) => ({ name, count: seriesFor(data.days, name).length }))
+      .filter((item) => item.count > 0)
+      .sort((a, b) => b.count - a.count)
+      .map((item) => item.name);
+    setProgressExercise((current) => (current && used.includes(current) ? current : used[0] || ''));
+  }, [data]);
 
-  async function remove(id) {
-    try {
-      await api.del(`/workouts/${id}`);
-      await load();
-    } catch (err) {
-      setError(err.message);
-    }
-  }
-
-  function updateRoutineItem(index, key, value) {
-    setRoutineItems((list) => list.map((it, i) => (i === index ? { ...it, [key]: value } : it)));
-  }
-
-  function addRoutineItem() {
-    setRoutineItems((list) => [...list, { ...emptyItem }]);
-  }
-
-  function removeRoutineItem(index) {
-    setRoutineItems((list) => (list.length > 1 ? list.filter((_, i) => i !== index) : list));
-  }
-
-  async function saveRoutine(e) {
-    e.preventDefault();
-    if (!routineName.trim()) return;
-    setError('');
-    try {
-      await api.post('/routines', { name: routineName, items: routineItems });
-      setRoutineName('');
-      setRoutineItems([{ ...emptyItem }]);
-      await load();
-    } catch (err) {
-      setError(err.message);
-    }
-  }
-
-  async function deleteRoutine(id, name) {
-    if (!window.confirm(`Delete the routine "${name}"? Your logged workouts stay.`)) return;
-    try {
-      await api.del(`/routines/${id}`);
-      await load();
-    } catch (err) {
-      setError(err.message);
-    }
-  }
-
-  async function logRoutine(routine) {
-    setError('');
-    try {
-      const res = await api.post(`/routines/${routine.id}/log`, { date });
-      let message = `Logged ${res.count} ${res.count === 1 ? 'exercise' : 'exercises'} from "${routine.name}" on ${formatLongDate(date)}.`;
-      if (res.prs.length > 0) {
-        message += ` New personal record: ${res.prs
-          .map((p) => `${p.exercise} at ${p.weight} kg`)
-          .join(', ')}.`;
-      }
-      flash(message);
-      await load();
-      api.get('/exercises').then(setExerciseNames).catch(() => {});
-    } catch (err) {
-      setError(err.message);
-    }
-  }
-
-  if (!items) {
-    return error ? (
+  if (loading && !data) {
+    return (
       <div className="view">
-        <div className="alert">{error}</div>
+        <Loading />
       </div>
-    ) : (
-      <Loading />
     );
   }
 
-  const groups = [];
-  for (const w of items) {
-    const last = groups[groups.length - 1];
-    if (last && last.date === w.date) last.items.push(w);
-    else groups.push({ date: w.date, items: [w] });
+  if (error && !data) {
+    return (
+      <ErrorCard title="Could not load workouts" message={error}>
+        <button className="btn primary" onClick={() => load()}>
+          Try again
+        </button>
+      </ErrorCard>
+    );
   }
+
+  if (data && !data.configured) {
+    return (
+      <div className="view">
+        <header className="view-head">
+          <div>
+            <h1 className="view-title">Workouts</h1>
+            <p className="view-sub">
+              Your Notion “Workout Weight” table, in both directions.
+            </p>
+          </div>
+        </header>
+        <section className="card setup-card">
+          <h2>Connect your Notion page</h2>
+          <p className="muted">
+            Life OS reads your Workout Weight table from Notion and writes weights and reps back
+            into the same cells. To connect it:
+          </p>
+          {CONNECT_STEPS}
+          <div>
+            <button className="btn primary" onClick={() => goTo('settings')}>
+              Open Settings
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  if (data && !data.ok && !Array.isArray(data.days)) {
+    return (
+      <div className="view">
+        <header className="view-head">
+          <div>
+            <h1 className="view-title">Workouts</h1>
+            <p className="view-sub">
+              Your Notion “Workout Weight” table, in both directions.
+            </p>
+          </div>
+        </header>
+        <ErrorCard title="Notion did not answer" message={data.error || 'Try again in a moment.'}>
+          <button className="btn primary" onClick={() => load()}>
+            Try again
+          </button>
+          <button className="btn ghost" onClick={() => goTo('settings')}>
+            Open Settings
+          </button>
+        </ErrorCard>
+      </div>
+    );
+  }
+
+  const days = Array.isArray(data.days) ? data.days : [];
+  const exercises = Array.isArray(data.exercises) ? data.exercises : [];
+  const sortedDays = [...days].sort((a, b) => b.date.localeCompare(a.date));
+  const rowForFormDate = days.find((day) => day.date === form.date) || null;
+  const activeDay = days.find((day) => day.date === viewDay) || null;
+  const activeEntries = activeDay
+    ? exercises
+        .filter((name) => activeDay.entries?.[name])
+        .map((name) => ({ name, ...activeDay.entries[name] }))
+    : [];
+
+  const usedExercises = exercises.filter((name) => seriesFor(days, name).length > 0);
+  const points = seriesFor(days, progressExercise);
+  const latest = points[points.length - 1];
+  const first = points[0];
+  const best = points.reduce((top, point) => (point.weight > top ? point.weight : top), 0);
+  const delta = latest && first ? Math.round((latest.weight - first.weight) * 10) / 10 : 0;
+
+  const canSave =
+    !saving &&
+    !!form.exercise &&
+    Number(form.weight) > 0 &&
+    Number.isInteger(Number(form.reps)) &&
+    Number(form.reps) >= 1 &&
+    (rowForFormDate || form.place.trim().length > 0);
+
+  async function saveLift(e) {
+    e.preventDefault();
+    if (!canSave) return;
+    setSaving(true);
+    setSaveError('');
+    setFlash('');
+    try {
+      const res = await api.put('/notion/cell', {
+        date: form.date,
+        place: form.place.trim(),
+        exercise: form.exercise,
+        weight: Number(form.weight),
+        reps: Number(form.reps),
+      });
+      setData(res);
+      setViewDay(form.date);
+      setFlash(
+        `Saved ${res.updated.text} for ${form.exercise} on ${formatDayOption(form.date, '')} in Notion.`
+      );
+      clearTimeout(flashTimer.current);
+      flashTimer.current = setTimeout(() => setFlash(''), 7000);
+      setForm((current) => ({ ...current, weight: '', reps: '' }));
+      setProgressExercise(form.exercise);
+    } catch (err) {
+      setSaveError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function editEntry(exercise, entry) {
+    setForm((current) => ({
+      ...current,
+      date: viewDay,
+      exercise,
+      weight: entry.weight != null ? String(entry.weight) : '',
+      reps: entry.reps != null ? String(entry.reps) : '',
+    }));
+    setSaveError('');
+    setFlash('');
+    if (formRef.current && typeof formRef.current.scrollIntoView === 'function') {
+      formRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
+  const previewWeight = weightText(form.weight || 0);
+  const previewReps = form.reps || 0;
 
   return (
     <div className="view">
       <header className="view-head">
         <div>
           <h1 className="view-title">Workouts</h1>
-          <p className="view-sub">Log sets, save routines, and beat your best lifts.</p>
+          <p className="view-sub">
+            Weights and reps for every exercise, shared with your Notion “
+            {data.pageTitle || 'Workout Weight'}” page.
+          </p>
+        </div>
+        <div className="row wrap">
+          {data.fetchedAt && <span className="hint">Synced {timeOf(data.fetchedAt)}</span>}
+          <button className="btn ghost small" onClick={() => load(true)} disabled={syncing}>
+            {syncing ? 'Syncing…' : 'Sync now'}
+          </button>
         </div>
       </header>
 
       {error && <div className="alert">{error}</div>}
-      {notice && <div className="alert success">{notice}</div>}
+      {data.stale && data.error && (
+        <div className="alert">
+          Showing the last copy from Notion. {data.error}
+        </div>
+      )}
+      {!data.stale && data.ok === false && data.error && (
+        <div className="alert">{data.error}</div>
+      )}
 
-      <section className="card">
-        <h2>Log a set</h2>
-        <form className="stack-form" onSubmit={submit}>
-          <div className="log-row">
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} aria-label="Date" />
-            <input
-              className="grow"
-              value={exercise}
-              onChange={(e) => setExercise(e.target.value)}
-              placeholder="Exercise, e.g. Squat"
-              list="workout-exercises"
-              aria-label="Exercise"
-            />
-            <datalist id="workout-exercises">
-              {exerciseNames.map((name) => (
-                <option key={name} value={name} />
-              ))}
-            </datalist>
+      <section className="card" ref={formRef}>
+        <div className="card-head">
+          <h2>Log a lift</h2>
+          <span className="hint">Writes straight to Notion, e.g. “45lbs - 8 reps”</span>
+        </div>
+        {saveError && (
+          <div className="alert" role="alert">
+            {saveError}
           </div>
-          <div className="log-row">
-            <input
-              className="num"
-              type="number"
-              min="0"
-              value={sets}
-              onChange={(e) => setSets(e.target.value)}
-              placeholder="Sets"
-              aria-label="Sets"
-            />
-            <input
-              className="num"
-              type="number"
-              min="0"
-              value={reps}
-              onChange={(e) => setReps(e.target.value)}
-              placeholder="Reps"
-              aria-label="Reps"
-            />
-            <input
-              className="num"
-              type="number"
-              min="0"
-              step="0.5"
-              value={weight}
-              onChange={(e) => setWeight(e.target.value)}
-              placeholder="kg"
-              aria-label="Weight in kg"
-            />
-            <input
-              className="grow"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Notes, how it felt"
-              aria-label="Notes"
-            />
-            <button className="btn primary" type="submit" disabled={!exercise.trim()}>
-              Add
+        )}
+        {flash && (
+          <div className="alert success" role="status">
+            {flash}
+          </div>
+        )}
+        <form className="stack-form" onSubmit={saveLift}>
+          <div className="lift-grid">
+            <label className="field">
+              <span>Day</span>
+              <input
+                type="date"
+                value={form.date}
+                max={localDate()}
+                onChange={(e) => e.target.value && setForm({ ...form, date: e.target.value })}
+              />
+            </label>
+            <label className="field">
+              <span>Place</span>
+              <input
+                value={rowForFormDate ? rowForFormDate.place || '' : form.place}
+                onChange={(e) => setForm({ ...form, place: e.target.value })}
+                placeholder={rowForFormDate ? 'In Notion' : 'e.g. Crunch'}
+                list="notion-places"
+                disabled={!!rowForFormDate}
+              />
+              <datalist id="notion-places">
+                {(data.places && data.places.length > 0 ? data.places : ['Goodlife', 'Crunch']).map(
+                  (place) => (
+                    <option key={place} value={place} />
+                  )
+                )}
+              </datalist>
+              <span className="field-hint">
+                {rowForFormDate
+                  ? `This day is already in Notion${rowForFormDate.place ? ` (${rowForFormDate.place})` : ''}.`
+                  : 'Place is added with the new day row in Notion.'}
+              </span>
+            </label>
+            <label className="field lift-exercise">
+              <span>Exercise</span>
+              <select
+                value={form.exercise}
+                onChange={(e) => setForm({ ...form, exercise: e.target.value })}
+              >
+                <option value="">Pick a column</option>
+                {exercises.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Weight (lbs)</span>
+              <input
+                type="number"
+                min="0"
+                max="2000"
+                step="0.5"
+                inputMode="decimal"
+                value={form.weight}
+                onChange={(e) => setForm({ ...form, weight: e.target.value })}
+                placeholder="45"
+              />
+            </label>
+            <label className="field">
+              <span>Reps</span>
+              <input
+                type="number"
+                min="1"
+                max="500"
+                step="1"
+                inputMode="numeric"
+                value={form.reps}
+                onChange={(e) => setForm({ ...form, reps: e.target.value })}
+                placeholder="8"
+              />
+            </label>
+          </div>
+          <div className="row wrap">
+            <button className="btn primary" type="submit" disabled={!canSave}>
+              {saving ? 'Saving to Notion…' : 'Save to Notion'}
             </button>
+            <span className="hint">
+              {form.exercise && Number(form.weight) > 0 && Number(form.reps) > 0
+                ? `Will write “${previewWeight}lbs - ${previewReps} reps” into the ${form.exercise} cell.`
+                : rowForFormDate
+                  ? 'Pick an exercise, then add weight and reps.'
+                  : 'Pick an exercise and a place, then add weight and reps.'}
+            </span>
           </div>
         </form>
-        <p className="hint">
-          Sets and reps count toward training volume. Weight is in kilograms. Leave weight empty for
-          bodyweight moves. When you beat your best weight for an exercise, the app tells you.
-        </p>
       </section>
 
       <section className="card">
-        <h2>Routines</h2>
-        <p className="hint">
-          Save a set of exercises once, then log the whole routine to the date in Log a set above.
-        </p>
-
-        <form className="stack-form" onSubmit={saveRoutine}>
-          <label className="field">
-            <span>Routine name</span>
-            <input
-              value={routineName}
-              onChange={(e) => setRoutineName(e.target.value)}
-              placeholder="e.g. Push day, Morning home workout"
-            />
-          </label>
-
-          <div className="routine-items">
-            {routineItems.map((it, i) => (
-              <div className="log-row" key={i}>
-                <input
-                  className="grow"
-                  value={it.exercise}
-                  onChange={(e) => updateRoutineItem(i, 'exercise', e.target.value)}
-                  placeholder="Exercise"
-                  list="workout-exercises"
-                  aria-label={`Routine exercise ${i + 1}`}
-                />
-                <input
-                  className="num"
-                  type="number"
-                  min="0"
-                  value={it.sets}
-                  onChange={(e) => updateRoutineItem(i, 'sets', e.target.value)}
-                  placeholder="Sets"
-                  aria-label="Sets"
-                />
-                <input
-                  className="num"
-                  type="number"
-                  min="0"
-                  value={it.reps}
-                  onChange={(e) => updateRoutineItem(i, 'reps', e.target.value)}
-                  placeholder="Reps"
-                  aria-label="Reps"
-                />
-                <input
-                  className="num"
-                  type="number"
-                  min="0"
-                  step="0.5"
-                  value={it.weight}
-                  onChange={(e) => updateRoutineItem(i, 'weight', e.target.value)}
-                  placeholder="kg"
-                  aria-label="Weight in kg"
-                />
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => removeRoutineItem(i)}
-                  aria-label={`Remove exercise ${i + 1}`}
-                  disabled={routineItems.length === 1}
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-          </div>
-
-          <div className="row wrap">
-            <button type="button" className="btn ghost" onClick={addRoutineItem}>
-              Add exercise
-            </button>
-            <button
-              type="submit"
-              className="btn primary"
-              disabled={!routineName.trim() || !routineItems.some((it) => it.exercise.trim())}
+        <div className="card-head">
+          <h2>Days in Notion</h2>
+          {sortedDays.length > 0 && (
+            <select
+              className="day-select"
+              value={viewDay}
+              onChange={(e) => setViewDay(e.target.value)}
+              aria-label="Choose a workout day"
             >
-              Save routine
-            </button>
-          </div>
-        </form>
-
-        {routines.length > 0 && (
-          <div className="routine-list">
-            {routines.map((r) => (
-              <div className="routine-card" key={r.id}>
-                <div className="card-head">
-                  <h3>{r.name}</h3>
-                  <button
-                    className="icon-btn"
-                    onClick={() => deleteRoutine(r.id, r.name)}
-                    aria-label={`Delete routine: ${r.name}`}
-                  >
-                    ×
-                  </button>
-                </div>
-                <p className="hint">
-                  {r.items
-                    .map(
-                      (it) =>
-                        `${it.exercise} ${it.sets} × ${it.reps}${it.weight ? ` at ${it.weight} kg` : ''}`
-                    )
-                    .join(', ')}
-                </p>
-                <div>
-                  <button className="btn soft small" onClick={() => logRoutine(r)}>
-                    Log routine to {formatLongDate(date)}
-                  </button>
-                </div>
+              {sortedDays.map((day) => (
+                <option key={day.date} value={day.date}>
+                  {formatDayOption(day.date, day.place)}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        {sortedDays.length === 0 ? (
+          <p className="empty">
+            No workout days in Notion yet. Log your first lift above and Life OS adds a day row
+            for you.
+          </p>
+        ) : (
+          <>
+            <div className="day-meta">
+              {activeDay && (
+                <>
+                  <span className="day-meta-date">{formatDayOption(activeDay.date, '')}</span>
+                  {activeDay.place && <span className="tag">{activeDay.place}</span>}
+                  <span className="hint">
+                    {activeEntries.length}{' '}
+                    {activeEntries.length === 1 ? 'exercise' : 'exercises'} logged
+                  </span>
+                </>
+              )}
+            </div>
+            {activeEntries.length === 0 ? (
+              <p className="empty">This day has no lifts logged yet.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="table day-table">
+                  <thead>
+                    <tr>
+                      <th>Exercise</th>
+                      <th>Value in Notion</th>
+                      <th>Weight</th>
+                      <th>Reps</th>
+                      <th aria-label="Edit" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeEntries.map((entry) => (
+                      <tr key={entry.name}>
+                        <td data-label="Exercise">
+                          <strong>{entry.name}</strong>
+                        </td>
+                        <td data-label="Value in Notion">{entry.text}</td>
+                        <td data-label="Weight">
+                          {entry.weight != null ? `${entry.weight} lbs` : '—'}
+                        </td>
+                        <td data-label="Reps">
+                          {entry.reps != null ? (
+                            entry.reps
+                          ) : (
+                            <span className="muted">not logged</span>
+                          )}
+                        </td>
+                        <td className="cell-action" data-label="Edit">
+                          <button
+                            type="button"
+                            className="btn ghost small"
+                            onClick={() => editEntry(entry.name, entry)}
+                          >
+                            Edit
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-            ))}
-          </div>
+            )}
+          </>
         )}
       </section>
 
-      {groups.length === 0 && (
-        <div className="card empty-card">
-          <p>No workouts logged yet. Add your first set above and it will show up here by day.</p>
+      <section className="card">
+        <div className="card-head">
+          <h2>Strength progress</h2>
+          <span className="hint">Weight over time for one exercise</span>
         </div>
-      )}
-
-      {groups.length > 0 && (
-        <section className="card">
-          <h2>History</h2>
-          <div className="history">
-            {groups.map((g) => (
-              <div className="history-day" key={g.date}>
-                <h3 className="day-heading">{formatLongDate(g.date)}</h3>
-                <ul className="list">
-                  {g.items.map((w) => (
-                    <li key={w.id} className="list-item">
-                      <div>
-                        <strong>{w.exercise}</strong>
-                        <span className="muted">
-                          {' '}
-                          {w.sets} sets × {w.reps} reps{w.weight ? ` at ${w.weight} kg` : ' bodyweight'}
-                        </span>
-                        {w.notes && <p className="note-line">{w.notes}</p>}
-                      </div>
-                      <button
-                        className="icon-btn"
-                        onClick={() => remove(w.id)}
-                        aria-label={`Delete workout: ${w.exercise}`}
-                      >
-                        ×
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+        {usedExercises.length === 0 ? (
+          <p className="empty">
+            No weights to chart yet. Log a lift above and your progress line starts here.
+          </p>
+        ) : (
+          <>
+            <label className="field narrow-field">
+              <span>Exercise</span>
+              <select
+                value={progressExercise}
+                onChange={(e) => setProgressExercise(e.target.value)}
+              >
+                {usedExercises.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {points.length === 0 ? (
+              <p className="empty">No weights to chart for this exercise yet.</p>
+            ) : (
+              <div className="trend">
+                <div className="row wrap trend-stats">
+                  <div className="stat inline">
+                    <span className="stat-num">{latest.weight} lbs</span>
+                    <span className="stat-label">
+                      Latest{latest.reps ? ` · ${latest.reps} reps` : ''}
+                    </span>
+                  </div>
+                  <div className="stat inline">
+                    <span className="stat-num">{best} lbs</span>
+                    <span className="stat-label">Best</span>
+                  </div>
+                  {points.length > 1 && (
+                    <div className="stat inline">
+                      <span className="stat-num">
+                        {delta > 0 ? '+' : ''}
+                        {delta} lbs
+                      </span>
+                      <span className="stat-label">Since {formatShortDate(first.date)}</span>
+                    </div>
+                  )}
+                  <div className="stat inline">
+                    <span className="stat-num">{points.length}</span>
+                    <span className="stat-label">
+                      {points.length === 1 ? 'Session' : 'Sessions'}
+                    </span>
+                  </div>
+                </div>
+                <div className="trend-plot">
+                  <LineChart points={points} />
+                  <div className="bar-axis">
+                    {points.length > 1 && (
+                      <span>
+                        {formatShortDate(first.date)}: {first.weight} lbs
+                      </span>
+                    )}
+                    <span>
+                      {formatShortDate(latest.date)}: {latest.weight} lbs
+                    </span>
+                  </div>
+                </div>
               </div>
-            ))}
-          </div>
-        </section>
-      )}
+            )}
+          </>
+        )}
+      </section>
     </div>
   );
 }

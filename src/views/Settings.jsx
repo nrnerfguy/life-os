@@ -1,32 +1,99 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
+import Loading from '../Loading.jsx';
 
 export default function Settings() {
-  const [calendarUrl, setCalendarUrl] = useState('');
-  const [loaded, setLoaded] = useState(false);
+  const [settings, setSettings] = useState(null);
+  const [token, setToken] = useState('');
+  const [pageTitle, setPageTitle] = useState('Workout Weight');
+  const [status, setStatus] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    api
-      .get('/settings')
-      .then((s) => {
-        setCalendarUrl(s.calendar_url || '');
-        setLoaded(true);
-      })
-      .catch((err) => setError(err.message));
-  }, []);
-
-  async function save(e) {
-    e.preventDefault();
-    setMessage('');
-    setError('');
+  async function loadSettings() {
     try {
-      await api.put('/settings', { calendar_url: calendarUrl });
-      setMessage('Saved. Open Today to see your events.');
+      const result = await api.get('/settings');
+      setSettings(result);
+      setPageTitle(result.notion_page_title || 'Workout Weight');
+      setError('');
     } catch (err) {
       setError(err.message);
     }
+  }
+
+  useEffect(() => {
+    loadSettings();
+  }, []);
+
+  async function testConnection() {
+    setChecking(true);
+    setStatus(null);
+    try {
+      const result = await api.get('/notion/status');
+      setStatus(result);
+    } catch (err) {
+      setStatus({ ok: false, error: err.message });
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function saveNotion(e) {
+    e.preventDefault();
+    setSaving(true);
+    setMessage('');
+    setError('');
+    setStatus(null);
+    try {
+      const body = { notion_page_title: pageTitle };
+      if (token.trim()) body.notion_token = token.trim();
+      const result = await api.put('/settings', body);
+      setSettings(result);
+      setToken('');
+      setMessage('Saved.');
+      setSaving(false);
+      if (result.notion_configured) await testConnection();
+    } catch (err) {
+      setError(err.message);
+      setSaving(false);
+    }
+  }
+
+  async function disconnect() {
+    if (!window.confirm('Disconnect Notion? Life OS removes the saved token.')) return;
+    setSaving(true);
+    setMessage('');
+    setError('');
+    setStatus(null);
+    try {
+      const result = await api.put('/settings', { notion_token: '' });
+      setSettings(result);
+      setToken('');
+      setMessage('Notion disconnected.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!settings) {
+    return (
+      <div className="view">
+        {error ? (
+          <div className="alert">
+            {error}{' '}
+            <button className="btn ghost small" onClick={loadSettings}>
+              Try again
+            </button>
+          </div>
+        ) : (
+          <Loading />
+        )}
+      </div>
+    );
   }
 
   return (
@@ -34,40 +101,142 @@ export default function Settings() {
       <header className="view-head">
         <div>
           <h1 className="view-title">Settings</h1>
-          <p className="view-sub">Connect your calendar and keep a copy of your data.</p>
+          <p className="view-sub">Connect Notion and keep a copy of your data.</p>
         </div>
       </header>
 
       {error && <div className="alert">{error}</div>}
 
       <section className="card">
-        <h2>Google Calendar</h2>
+        <div className="card-head">
+          <h2>Notion · Workout Weight</h2>
+          {settings.notion_configured ? (
+            <span className="tag on-tag">Connected</span>
+          ) : (
+            <span className="tag">Not connected</span>
+          )}
+        </div>
         <p className="muted">
-          Connect your calendar with a read-only link. Open Google Calendar on a computer, go to
-          Settings, click your calendar, then copy the address under "Secret address in iCal format"
-          and paste it below. Treat this link like a password: anyone with it can read your
-          calendar.
+          Life OS syncs your Workout Weight table in Notion in both directions. Weights and reps
+          you enter in Life OS go into the right Notion cell. Edits you make in Notion show up in
+          Life OS when the Workouts page loads or when you press Sync now.
         </p>
-        <form className="stack-form" onSubmit={save}>
+        <ol className="steps-list">
+          <li>
+            Go to{' '}
+            <a href="https://www.notion.so/my-integrations" target="_blank" rel="noreferrer">
+              notion.so/my-integrations
+            </a>{' '}
+            and click <strong>New integration</strong>. Name it Life OS and choose your workspace.
+          </li>
+          <li>
+            Open the integration and copy its <strong>Internal Integration Secret</strong>.
+          </li>
+          <li>
+            In Notion, open your <strong>Workout Weight</strong> page, click <strong>•••</strong>{' '}
+            at the top right, open <strong>Connections</strong>, and add the Life OS integration.
+          </li>
+          <li>Paste the secret below and save.</li>
+        </ol>
+
+        <form className="stack-form" onSubmit={saveNotion}>
           <label className="field">
-            <span>Secret iCal link</span>
+            <span>
+              Integration secret{' '}
+              {settings.notion_configured ? '(saved — leave empty to keep it)' : ''}
+            </span>
             <input
-              value={calendarUrl}
-              onChange={(e) => setCalendarUrl(e.target.value)}
-              placeholder="https://calendar.google.com/calendar/ical/.../private-....ics"
-              disabled={!loaded}
+              type="password"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder={
+                settings.notion_configured
+                  ? 'Token is saved on this Mac'
+                  : 'Paste your Notion secret here'
+              }
+              autoComplete="off"
+              spellCheck="false"
             />
           </label>
-          <div className="row">
-            <button className="btn primary" type="submit" disabled={!loaded}>
-              Save link
+          <label className="field narrow-field">
+            <span>Notion page name</span>
+            <input
+              value={pageTitle}
+              onChange={(e) => setPageTitle(e.target.value)}
+              placeholder="Workout Weight"
+            />
+          </label>
+          <div className="row wrap">
+            <button
+              className="btn primary"
+              type="submit"
+              disabled={
+                saving || !pageTitle.trim() || (!settings.notion_configured && !token.trim())
+              }
+            >
+              {saving ? 'Saving…' : 'Save'}
             </button>
+            {settings.notion_configured && (
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={testConnection}
+                disabled={checking || saving}
+              >
+                {checking ? 'Checking Notion…' : 'Test connection'}
+              </button>
+            )}
+            {settings.notion_configured && (
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={disconnect}
+                disabled={saving || checking}
+              >
+                Disconnect
+              </button>
+            )}
             {message && <span className="ok">{message}</span>}
           </div>
         </form>
+
+        {checking && (
+          <p className="hint">Checking the token and opening the page in Notion…</p>
+        )}
+        {status && status.ok && (
+          <div className="alert success" role="status">
+            Connected to “{status.pageTitle}”. Found {status.exercises} exercise columns and{' '}
+            {status.days} workout {status.days === 1 ? 'day' : 'days'}.
+          </div>
+        )}
+        {status && !status.ok && (
+          <div className="alert" role="alert">
+            {status.error || 'Could not connect to Notion.'}
+          </div>
+        )}
         <p className="hint">
-          The app fetches this link directly from Google. Events show on the Today page for each
-          day. Without a link, Today shows a short reminder instead.
+          The secret is stored only in the Life OS data folder on this Mac. Backup files leave it
+          out.
+        </p>
+      </section>
+
+      <section className="card">
+        <h2>Daily Photo folder</h2>
+        <p className="muted">
+          The Daily Photo row ticks itself when an image file in this folder has that creation
+          date. The reminder card on the Dashboard hides on days with a photo.
+        </p>
+        <p>
+          <code>{settings.photo_folder}</code>{' '}
+          {settings.photo_folder_exists ? (
+            <span className="ok">· folder found</span>
+          ) : (
+            <span className="muted">· folder not found yet</span>
+          )}
+        </p>
+        <p className="hint">
+          Life OS looks in the folder and its subfolders for JPG, PNG, HEIC, HEIF, WebP, GIF,
+          TIFF, BMP, AVIF and DNG files.
         </p>
       </section>
 
@@ -76,8 +245,8 @@ export default function Settings() {
         <p className="muted">
           Life OS saves a backup file by itself each day. The files sit in the <code>backups</code>{' '}
           folder inside your data folder, and the app keeps the last 30 days. You can also download
-          a copy now. It holds all your tasks, habits, workouts, recipes, meals, check-ins, goals
-          and routines.
+          a copy now. It holds your habit ticks, daily plans, day ratings and notes, and saved
+          recipes. Your Notion token is not included.
         </p>
         <div className="row">
           <a className="btn primary" href="/api/export" download>
@@ -89,21 +258,21 @@ export default function Settings() {
       <section className="card">
         <h2>Updates</h2>
         <p className="muted">
-          Life OS checks for a new version from Git each time it opens. When a new version exists,
-          it installs the changes and rebuilds before the window opens. The Mac app runs its window
-          files from the <code>life-os</code> folder too, so updates arrive without rebuilding or
-          replacing the app. Use <strong>Check for Updates…</strong> in the Life OS menu to check at
-          any time. The <code>start-life-os.command</code> file also pulls the latest version before
-          it starts.
+          Life OS checks for a new version from Git each time it opens. It pulls and builds the new
+          code by itself. The Mac app loads its window and web files from the <code>life-os</code>{' '}
+          folder too, so updates arrive without rebuilding or replacing the app. Use{' '}
+          <strong>Check for Updates…</strong> in the Life OS menu to check at any time. The{' '}
+          <code>start-life-os.command</code> file also pulls the latest version before it starts.
         </p>
       </section>
 
       <section className="card">
         <h2>About</h2>
         <p className="muted small">
-          Life OS keeps all records in a local data folder on this Mac. The desktop app stores it at{' '}
-          <code>~/Library/Application Support/Life OS/data</code>, with daily backups in the{' '}
-          <code>backups</code> folder inside it. There is no account and no cloud sync.
+          Life OS keeps your records in a local data folder on this Mac. The desktop app stores it
+          at <code>~/Library/Application Support/Life OS/data</code>, with daily backups in the{' '}
+          <code>backups</code> folder inside it. No account is needed. Only workout weights and
+          reps go to Notion, and only when you connect Notion yourself.
         </p>
       </section>
     </div>
