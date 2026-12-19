@@ -30,14 +30,9 @@ const TABS = [
 
 function BrandMark() {
   return (
-    <svg className="brand-mark" width="25" height="25" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <path
-        className="brand-leaf"
-        d="M4.3 19.9C6.6 11.9 11.5 6.5 19.9 4.1c.2 8.7-3.9 14.5-12.1 16.2-1.3.3-2.4.2-3.5-.4Z"
-      />
-      <path className="brand-vein" d="M4.9 19.3C7.7 14.6 10.9 10.7 15.2 7.7" />
-      <path className="brand-stem" d="M4.6 19.6 2.7 21.4" />
-    </svg>
+    <span className="brand-mark" aria-hidden="true">
+      <span />
+    </span>
   );
 }
 
@@ -97,9 +92,7 @@ export default function App() {
       <aside className="sidebar">
         <div className="brand">
           <BrandMark />
-          <span className="brand-name">
-            <span className="brand-life">Life</span> OS
-          </span>
+          Life OS
         </div>
         <nav className="nav" aria-label="Sections">
           {TABS.map((t) => {
