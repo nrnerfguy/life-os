@@ -3,6 +3,7 @@ import { api, localDate, formatLongDate, formatShortDate } from '../api.js';
 import Loading from '../Loading.jsx';
 import ErrorCard from '../ErrorCard.jsx';
 import Confetti, { useConfetti } from '../Confetti.jsx';
+import { IconNote } from '../icons.jsx';
 
 const RANGES = [7, 30, 90];
 const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
@@ -25,6 +26,25 @@ function weekdayLetter(date) {
 
 function dayNum(date) {
   return Number(date.slice(8, 10));
+}
+
+function metaRating(meta) {
+  return meta && meta.rating != null ? meta.rating : null;
+}
+
+function metaNote(meta) {
+  return meta ? (meta.note || '').trim() : '';
+}
+
+function noteLabel(date, meta) {
+  const rating = metaRating(meta);
+  const note = metaNote(meta);
+  const ratingText = rating != null ? `Rated ${rating} of 10` : 'No rating';
+  const noteText = note
+    ? `Note: ${note.length > 160 ? `${note.slice(0, 160)}…` : note}`
+    : 'No note';
+  const end = /[.!?…]$/.test(noteText) ? '' : '.';
+  return `${formatLongDate(date)}. ${ratingText}. ${noteText}${end}`;
 }
 
 function PctBars({ days }) {
@@ -84,6 +104,10 @@ export default function Tracker() {
   const [metaFlash, setMetaFlash] = useState('');
   const metaKeyRef = useRef('');
   const completeRef = useRef(new Map());
+  const [noteTip, setNoteTip] = useState(null);
+  const tipTimerRef = useRef(null);
+  const tipHoverRef = useRef(false);
+  const noteTipOpen = Boolean(noteTip);
 
   const [range, setRange] = useState(30);
   const [progress, setProgress] = useState(null);
@@ -158,6 +182,32 @@ export default function Tracker() {
     if (newlyComplete) celebrate();
   }, [data, celebrate]);
 
+  // Hide the note popover when the page or grid moves, or on a press outside it.
+  // Scrolling inside the popover itself does not close it.
+  useEffect(() => {
+    if (!noteTipOpen) return undefined;
+    const hide = (event) => {
+      const target = event?.target;
+      if (target && typeof target.closest === 'function') {
+        if (target.closest('.t-note-tip')) return;
+        if (event.type === 'pointerdown' && target.closest('.t-note-btn')) return;
+      }
+      clearTipTimer();
+      tipHoverRef.current = false;
+      setNoteTip(null);
+    };
+    window.addEventListener('scroll', hide, true);
+    window.addEventListener('resize', hide);
+    document.addEventListener('pointerdown', hide, true);
+    return () => {
+      window.removeEventListener('scroll', hide, true);
+      window.removeEventListener('resize', hide);
+      document.removeEventListener('pointerdown', hide, true);
+    };
+  }, [noteTipOpen]);
+
+  useEffect(() => () => clearTipTimer(), []);
+
   const doneLookup = useMemo(() => {
     if (!data) return new Map();
     return new Map(Object.entries(data.done).map(([date, keys]) => [date, new Set(keys)]));
@@ -194,6 +244,7 @@ export default function Tracker() {
     setMonth(next);
     setSelected(next === currentMonth ? today : null);
     setPlanEditor(null);
+    closeNoteTip();
     setError('');
   }
 
@@ -201,6 +252,7 @@ export default function Tracker() {
     setMonth(currentMonth);
     setSelected(today);
     setPlanEditor(null);
+    closeNoteTip();
     setError('');
   }
 
@@ -208,6 +260,61 @@ export default function Tracker() {
     if (date > today) return;
     setSelected(date);
     if (planEditor && planEditor.date !== date) setPlanEditor(null);
+  }
+
+  function clearTipTimer() {
+    if (tipTimerRef.current) {
+      clearTimeout(tipTimerRef.current);
+      tipTimerRef.current = null;
+    }
+  }
+
+  // Place the note popover on the roomier side, kept inside the window edges.
+  function showNoteTip(event, date) {
+    clearTipTimer();
+    tipHoverRef.current = false;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const width = Math.min(276, window.innerWidth - 24);
+    const half = width / 2;
+    const center = rect.left + rect.width / 2;
+    const left = Math.max(12 + half, Math.min(center, window.innerWidth - 12 - half));
+    // The date and rating stay fixed, so leave room for them and the padding.
+    const spaceAbove = rect.top - 12;
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    let above = spaceAbove >= spaceBelow;
+    if (spaceAbove >= 312) above = true;
+    else if (spaceBelow >= 312) above = false;
+    const bodyMax = Math.max(60, Math.min(260, (above ? spaceAbove : spaceBelow) - 48));
+    setNoteTip({
+      date,
+      left,
+      top: above ? rect.top - 9 : rect.bottom + 9,
+      above,
+      width,
+      shift: center - left,
+      bodyMax,
+    });
+  }
+
+  function hideNoteTip(date) {
+    clearTipTimer();
+    tipHoverRef.current = false;
+    setNoteTip((current) => (current && current.date === date ? null : current));
+  }
+
+  // Give the pointer a moment to move from the icon onto the popover.
+  function delayHideNoteTip(date) {
+    clearTipTimer();
+    tipTimerRef.current = setTimeout(() => {
+      tipTimerRef.current = null;
+      if (!tipHoverRef.current) hideNoteTip(date);
+    }, 200);
+  }
+
+  function closeNoteTip() {
+    clearTipTimer();
+    tipHoverRef.current = false;
+    setNoteTip(null);
   }
 
   async function toggle(date, key) {
@@ -269,6 +376,10 @@ export default function Tracker() {
   const firstEmpty = planEditor
     ? planEditor.items.findIndex((value) => !value.trim())
     : -1;
+
+  const tipMeta = noteTip ? data.meta[noteTip.date] : null;
+  const tipRating = metaRating(tipMeta);
+  const tipNote = metaNote(tipMeta);
 
   return (
     <div className="view">
@@ -516,13 +627,55 @@ export default function Tracker() {
                   </React.Fragment>
                 );
               })}
+              <tr className="t-notes-row">
+                <th scope="row" className="t-notes-label">
+                  Rating &amp; note
+                </th>
+                {data.days.map((date) => {
+                  const meta = data.meta[date];
+                  const rating = metaRating(meta);
+                  const note = metaNote(meta);
+                  if (date > today || (rating == null && !note)) {
+                    return <td key={date} className="t-note-wrap" />;
+                  }
+                  return (
+                    <td key={date} className="t-note-wrap">
+                      <button
+                        type="button"
+                        className="t-note-btn"
+                        aria-label={noteLabel(date, meta)}
+                        onClick={(e) => {
+                          selectDay(date);
+                          showNoteTip(e, date);
+                        }}
+                        onMouseEnter={(e) => showNoteTip(e, date)}
+                        onMouseLeave={(e) => {
+                          if (document.activeElement === e.currentTarget) return;
+                          delayHideNoteTip(date);
+                        }}
+                        onFocus={(e) => showNoteTip(e, date)}
+                        onBlur={() => {
+                          if (tipHoverRef.current) return;
+                          hideNoteTip(date);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') hideNoteTip(date);
+                        }}
+                      >
+                        <IconNote />
+                      </button>
+                    </td>
+                  );
+                })}
+              </tr>
             </tbody>
           </table>
         </div>
         <p className="hint">
           Daily Photo ticks by itself when an image file for that day is in{' '}
           <code>{data.photo.folder}</code>
-          {data.photo.exists ? '' : ' (the folder does not exist yet)'}.
+          {data.photo.exists ? '' : ' (the folder does not exist yet)'}. Days with a rating or
+          note show a small note icon in the Rating &amp; note row. Hover it to read them.
         </p>
       </section>
 
@@ -677,6 +830,40 @@ export default function Tracker() {
             </div>
           </section>
         </>
+      )}
+      {noteTip && tipMeta && (
+        <div
+          id="t-note-tip"
+          role="tooltip"
+          className={`t-note-tip ${noteTip.above ? '' : 'below'}`}
+          style={{
+            left: `${noteTip.left}px`,
+            top: `${noteTip.top}px`,
+            maxWidth: `${noteTip.width}px`,
+            '--shift': `${noteTip.shift}px`,
+          }}
+          onMouseEnter={() => {
+            clearTipTimer();
+            tipHoverRef.current = true;
+          }}
+          onMouseLeave={() => hideNoteTip(noteTip.date)}
+        >
+          <div className="t-note-tip-head">
+            <span className="t-note-tip-date">{formatShortDate(noteTip.date)}</span>
+            {tipRating != null ? (
+              <span className="t-note-tip-rating">{tipRating}/10</span>
+            ) : (
+              <span className="t-note-tip-none">No rating</span>
+            )}
+          </div>
+          <div className="t-note-tip-body" style={{ maxHeight: `${noteTip.bodyMax}px` }}>
+            {tipNote ? (
+              <p className="t-note-tip-text">{tipNote}</p>
+            ) : (
+              <p className="t-note-tip-text muted">No note for this day.</p>
+            )}
+          </div>
+        </div>
       )}
       <Confetti burst={confetti} />
     </div>

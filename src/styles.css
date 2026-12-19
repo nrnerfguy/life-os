@@ -1162,6 +1162,151 @@ a:focus-visible,
   width: 100%;
 }
 
+/* ---------- day notes row ---------- */
+
+.t-notes-row th {
+  text-align: left;
+  padding: 11px 10px 5px 0 !important;
+  border-top: 1px solid var(--line);
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.t-note-wrap {
+  text-align: center;
+  padding: 4px 0 5px !important;
+  border-top: 1px solid var(--line);
+}
+
+.t-note-btn {
+  width: 22px;
+  height: 22px;
+  margin: 0 auto;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--green-deep);
+  opacity: 0.72;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+}
+
+.t-note-btn svg {
+  display: block;
+  width: 13px;
+  height: 13px;
+}
+
+.t-note-btn:hover,
+.t-note-btn:focus-visible {
+  opacity: 1;
+  background: var(--green-soft);
+  border-color: rgba(31, 107, 71, 0.22);
+}
+
+.t-note-btn:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+.t-note-tip {
+  position: fixed;
+  z-index: 70;
+  width: max-content;
+  transform: translate(-50%, -100%);
+  background: var(--ink);
+  color: #f1f4f1;
+  border-radius: 12px;
+  box-shadow: 0 14px 34px rgba(17, 19, 17, 0.3);
+  pointer-events: auto;
+  text-align: left;
+}
+
+.t-note-tip.below {
+  transform: translate(-50%, 0);
+}
+
+.t-note-tip::after {
+  content: '';
+  position: absolute;
+  left: clamp(14px, calc(50% + var(--shift, 0px)), calc(100% - 14px));
+  bottom: -4px;
+  width: 9px;
+  height: 9px;
+  background: var(--ink);
+  border-radius: 1px;
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.t-note-tip.below::after {
+  bottom: auto;
+  top: -4px;
+}
+
+.t-note-tip-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 12px 0;
+  margin-bottom: 4px;
+}
+
+.t-note-tip-body {
+  max-height: 260px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(241, 244, 241, 0.34) transparent;
+  padding: 0 12px 11px;
+  border-radius: 0 0 12px 12px;
+}
+
+.t-note-tip-date {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #a8aea8;
+  white-space: nowrap;
+}
+
+.t-note-tip-rating {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 1.05rem;
+  line-height: 1.1;
+  color: var(--green-bright);
+  white-space: nowrap;
+}
+
+.t-note-tip-none {
+  font-size: 0.72rem;
+  color: #a8aea8;
+  white-space: nowrap;
+}
+
+.t-note-tip-text {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: #eef2ee;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.t-note-tip-text.muted {
+  color: #a8aea8;
+  font-style: italic;
+}
+
 /* ---------- rating ---------- */
 
 .rating {
