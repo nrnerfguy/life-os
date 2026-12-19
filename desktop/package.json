@@ -28,6 +28,7 @@
       "updater.cjs",
       "window-state.cjs",
       "menu.cjs",
+      "preload.cjs",
       "package.json"
     ],
     "extraResources": [

@@ -2,11 +2,34 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import Loading from '../Loading.jsx';
 
+const UPDATE_NOTES = {
+  current: { kind: 'ok', text: 'Life OS is up to date.' },
+  reloaded: { kind: 'ok', text: 'Update ready. Life OS is starting the new version.' },
+  restarted: { kind: 'ok', text: 'Update ready. Life OS is starting the new version.' },
+  skipped: {
+    kind: 'error',
+    text: 'Could not check for updates. Check your internet connection and try again.',
+  },
+  failed: {
+    kind: 'error',
+    text: 'The update did not finish. Life OS kept the last working version. Try again.',
+  },
+  'no-repo': {
+    kind: 'error',
+    text: 'Could not find the life-os folder. Keep the folder in Documents to get updates.',
+  },
+  busy: { kind: 'info', text: 'Life OS is busy. Try again in a moment.' },
+  starting: { kind: 'info', text: 'Life OS is busy. Try again in a moment.' },
+};
+const UPDATE_ERROR = { kind: 'error', text: 'Could not finish the update check. Try again.' };
+
 export default function Settings() {
   const [settings, setSettings] = useState(null);
   const [token, setToken] = useState('');
   const [pageTitle, setPageTitle] = useState('Workout Weight');
   const [status, setStatus] = useState(null);
+  const [updateNote, setUpdateNote] = useState(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [checking, setChecking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
@@ -58,6 +81,28 @@ export default function Settings() {
     } catch (err) {
       setError(err.message);
       setSaving(false);
+    }
+  }
+
+  async function checkUpdates() {
+    setCheckingUpdates(true);
+    setUpdateNote(null);
+    try {
+      if (!window.lifeOS || typeof window.lifeOS.checkForUpdates !== 'function') {
+        const inApp = /Electron/i.test(navigator.userAgent || '');
+        setUpdateNote(
+          inApp
+            ? { kind: 'error', text: 'Could not check for updates. Quit and open Life OS again.' }
+            : { kind: 'info', text: 'Open Life OS on your Mac to check for updates.' }
+        );
+        return;
+      }
+      const result = await window.lifeOS.checkForUpdates();
+      setUpdateNote(UPDATE_NOTES[result && result.status] || UPDATE_ERROR);
+    } catch (err) {
+      setUpdateNote(UPDATE_ERROR);
+    } finally {
+      setCheckingUpdates(false);
     }
   }
 
@@ -260,10 +305,41 @@ export default function Settings() {
         <p className="muted">
           Life OS checks for a new version from Git each time it opens. It pulls and builds the new
           code by itself. The Mac app loads its window and web files from the <code>life-os</code>{' '}
-          folder too, so updates arrive without rebuilding or replacing the app. Use{' '}
-          <strong>Check for Updates…</strong> in the Life OS menu to check at any time. The{' '}
-          <code>start-life-os.command</code> file also pulls the latest version before it starts.
+          folder too, so updates arrive without rebuilding or replacing the app. Use the button
+          below or <strong>Check for Updates…</strong> in the Life OS menu to check at any time.
+          The <code>start-life-os.command</code> file also pulls the latest version before it
+          starts.
         </p>
+        <div className="row wrap">
+          <button
+            type="button"
+            className="btn primary"
+            onClick={checkUpdates}
+            disabled={checkingUpdates}
+          >
+            {checkingUpdates ? 'Checking for updates…' : 'Check for updates'}
+          </button>
+        </div>
+        {checkingUpdates && (
+          <p className="hint">
+            Life OS is getting the newest code and building it. This can take a minute.
+          </p>
+        )}
+        {updateNote && updateNote.kind === 'ok' && (
+          <div className="alert success" role="status">
+            {updateNote.text}
+          </div>
+        )}
+        {updateNote && updateNote.kind === 'error' && (
+          <div className="alert" role="alert">
+            {updateNote.text}
+          </div>
+        )}
+        {updateNote && updateNote.kind === 'info' && (
+          <p className="hint" role="status">
+            {updateNote.text}
+          </p>
+        )}
       </section>
 
       <section className="card">

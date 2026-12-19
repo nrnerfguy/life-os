@@ -2,7 +2,7 @@
 // The packaged app loads this file from the life-os folder (through bootstrap.cjs
 // and launcher.cjs), so updates from the repo change the window too.
 
-const { app, BrowserWindow, Menu, dialog, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, screen, shell, ipcMain } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -251,6 +251,7 @@ function createWindow() {
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 16, y: 16 },
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
     },
@@ -318,23 +319,18 @@ function openFolder(sub) {
   shell.openPath(dir).catch(() => {});
 }
 
-async function checkForUpdates() {
-  if (updating) return;
+// Check Git for newer code. Used by the menu and by the button in Settings.
+// Resolves to { status }, where status is one of: current, reloaded, restarted,
+// failed, skipped, no-repo, busy, starting, error.
+async function performUpdateCheck() {
+  if (updating) return { status: 'busy' };
   const { repoRoot, nodeBin } = context;
-  if (starting) {
-    showInfo('Life OS is still starting', 'Try again in a moment.');
-    return;
-  }
-  if (!repoRoot) {
-    showInfo(
-      'Could not check for updates',
-      'Life OS could not find the life-os folder. Keep the folder in Documents to get updates.'
-    );
-    return;
-  }
+  if (starting) return { status: 'starting' };
+  if (!repoRoot) return { status: 'no-repo' };
 
   updating = true;
   let shellUpdated = false;
+  let serverStopped = false;
   try {
     const result = await pullUpdates(repoRoot, nodeBin, {
       onLine: (line) => log('update:', line),
@@ -343,44 +339,78 @@ async function checkForUpdates() {
       },
     });
     log('Manual update check:', result);
-    if (quitting || !win) return;
-    if (result === 'skipped') {
-      showInfo('Could not check for updates', 'Life OS could not pull the newest code. Check your internet connection and try again.');
-      return;
+    if (result === 'skipped' || result === 'failed' || result === 'current') {
+      return { status: result };
     }
-    if (result === 'failed') {
-      showInfo('The update did not finish', 'Life OS kept the last working version. Use Life OS → Check for Updates… to try again.');
-      return;
-    }
-    if (result === 'current') {
-      showInfo('Life OS is up to date', 'You have the newest version.');
-      return;
-    }
+    if (quitting || !win) return { status: 'restarted' };
 
     if (shellUpdated) {
       restartForWindowUpdate();
-      return;
+      return { status: 'restarted' };
     }
 
     // New code is ready. Start the server again and reload the window so it runs now.
     await stopServer();
+    serverStopped = true;
     errorTail = '';
     const target = `http://127.0.0.1:${PORT}`;
     startServer(repoRoot, nodeBin);
     await waitForServer(target);
-    if (quitting || !win) return;
+    if (quitting || !win) return { status: 'restarted' };
     log('Update ready. Loading', target);
     loadPage(target);
+    return { status: 'reloaded' };
   } catch (err) {
-    fail(err);
+    log('Update check failed:', String((err && err.message) || err));
+    // The old server is gone after a restart attempt, so show the error page.
+    if (serverStopped) fail(err);
+    return { status: 'error' };
   } finally {
     updating = false;
   }
 }
 
+async function checkForUpdates() {
+  const { status } = await performUpdateCheck();
+  if (quitting || !win) return;
+  if (status === 'busy') return;
+  if (status === 'starting') {
+    showInfo('Life OS is still starting', 'Try again in a moment.');
+    return;
+  }
+  if (status === 'no-repo') {
+    showInfo(
+      'Could not check for updates',
+      'Life OS could not find the life-os folder. Keep the folder in Documents to get updates.'
+    );
+    return;
+  }
+  if (status === 'skipped' || status === 'error') {
+    showInfo('Could not check for updates', 'Life OS could not pull the newest code. Check your internet connection and try again.');
+    return;
+  }
+  if (status === 'failed') {
+    showInfo('The update did not finish', 'Life OS kept the last working version. Use Life OS → Check for Updates… to try again.');
+    return;
+  }
+  if (status === 'current') {
+    showInfo('Life OS is up to date', 'You have the newest version.');
+  }
+  // For reloaded and restarted, the window reloads or the app starts again by itself.
+}
+
 function setupMenu() {
   if (!Menu || typeof Menu.buildFromTemplate !== 'function') return;
   Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenu({ checkForUpdates, openFolder })));
+}
+
+// Let the Settings button ask the window to check for updates.
+function setupIpc() {
+  if (!ipcMain || typeof ipcMain.handle !== 'function') return;
+  ipcMain.handle('life-os:check-updates', (event) => {
+    if (!win || event.sender !== win.webContents) return { status: 'error' };
+    return performUpdateCheck();
+  });
 }
 
 // ---------- startup ----------
@@ -513,6 +543,7 @@ if (!gotLock) {
     .whenReady()
     .then(() => {
       setupMenu();
+      setupIpc();
       return openApp();
     })
     .catch(fail);

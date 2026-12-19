@@ -222,6 +222,7 @@ const SHELL_FILES = [
   'desktop/updater.cjs',
   'desktop/window-state.cjs',
   'desktop/menu.cjs',
+  'desktop/preload.cjs',
 ];
 
 // True when a pull changed window files, so the app should start again to use them.
