@@ -1,6 +1,15 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { api, localDate, addDays, formatLongDate, eventLocalDate, eventTime } from '../api.js';
+import {
+  api,
+  localDate,
+  addDays,
+  formatLongDate,
+  formatShortDate,
+  eventLocalDate,
+  eventTime,
+} from '../api.js';
 import Loading from '../Loading.jsx';
+import ErrorCard from '../ErrorCard.jsx';
 
 const MOODS = ['Low', 'Meh', 'Okay', 'Good', 'Great'];
 
@@ -74,13 +83,20 @@ export default function Today({ initialDate, onDateChange }) {
   const [checkin, setCheckin] = useState(emptyCheckin);
   const [savedFlash, setSavedFlash] = useState(false);
   const flashTimer = useRef(null);
+  const loadId = useRef(0);
+  // Always load the day that is on screen now, even from an older click handler.
+  const dateRef = useRef(date);
+  dateRef.current = date;
 
   const load = useCallback(async () => {
+    const target = dateRef.current;
+    const id = ++loadId.current;
     try {
       const [overview, calendar] = await Promise.all([
-        api.get(`/overview?date=${date}`),
+        api.get(`/overview?date=${target}`),
         api.get('/calendar'),
       ]);
+      if (id !== loadId.current) return; // A newer load started while this one ran.
       setData(overview);
       setCal(calendar);
       setCheckin({
@@ -91,13 +107,13 @@ export default function Today({ initialDate, onDateChange }) {
       });
       setError('');
     } catch (err) {
-      setError(err.message);
+      if (id === loadId.current) setError(err.message);
     }
-  }, [date]);
+  }, []);
 
   useEffect(() => {
     load();
-  }, [load]);
+  }, [date, load]);
 
   useEffect(() => {
     api
@@ -210,10 +226,30 @@ export default function Today({ initialDate, onDateChange }) {
     }
   }
 
-  if (!data) {
+  if (!data || data.date !== date) {
+    if (error) {
+      return (
+        <ErrorCard title="Could not load this day" message={error}>
+          <button
+            className="btn primary"
+            onClick={() => {
+              setError('');
+              load();
+            }}
+          >
+            Try again
+          </button>
+          {date !== today && (
+            <button className="btn ghost" onClick={() => goDate(today)}>
+              Back to today
+            </button>
+          )}
+        </ErrorCard>
+      );
+    }
     return (
       <div className="view">
-        {error ? <div className="alert">{error}</div> : <Loading hero />}
+        <Loading hero />
       </div>
     );
   }
@@ -351,7 +387,10 @@ export default function Today({ initialDate, onDateChange }) {
                         checked={false}
                         onChange={() => run(() => api.patch(`/tasks/${t.id}`, { done: true }))}
                       />
-                      <span>{t.title}</span>
+                      <span className="task-text">
+                        <span>{t.title}</span>
+                        <span className="task-sub">From {formatShortDate(t.date)}</span>
+                      </span>
                     </label>
                     <div className="row tight">
                       <button

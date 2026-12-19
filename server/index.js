@@ -34,6 +34,23 @@ function shiftDate(dateStr, n) {
   return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
 }
 
+// SQLite CURRENT_TIMESTAMP is UTC ("YYYY-MM-DD HH:MM:SS"). Return the local date.
+function utcStampToLocalDate(stamp) {
+  if (!stamp) return null;
+  const d = new Date(String(stamp).replace(' ', 'T') + 'Z');
+  if (Number.isNaN(d.getTime())) return null;
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function daysBetween(a, b) {
+  const [ay, am, ad] = a.split('-').map(Number);
+  const [by, bm, bd] = b.split('-').map(Number);
+  return Math.round((Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / 86400000);
+}
+
 function badDate(res) {
   return res.status(400).json({ error: 'Bad date.' });
 }
@@ -373,7 +390,8 @@ app.post('/api/recipes', (req, res) => {
 
 app.delete('/api/recipes/:id', (req, res) => {
   const id = Number(req.params.id);
-  db.prepare('DELETE FROM meals WHERE recipe_id = ?').run(id);
+  // Keep planned meals when their recipe is deleted.
+  db.prepare('UPDATE meals SET recipe_id = NULL WHERE recipe_id = ?').run(id);
   db.prepare('DELETE FROM recipes WHERE id = ?').run(id);
   res.json({ ok: true });
 });
@@ -599,8 +617,17 @@ app.get('/api/progress', (req, res) => {
       return { ...e, last, first_weight: first ? first.weight : null };
     });
 
-  const habitCount = db.prepare('SELECT COUNT(*) AS c FROM habits').get().c;
-  res.json({ days, exercises, weights, habitCount, range });
+  // Count only the days each habit has existed inside this range, so a new
+  // habit is not judged against days before it was created.
+  const habits = db.prepare('SELECT created_at FROM habits').all();
+  const todayStr = days[days.length - 1].date;
+  let habitDays = 0;
+  for (const h of habits) {
+    const created = utcStampToLocalDate(h.created_at);
+    const startDate = created && created > from ? created : from;
+    if (startDate <= todayStr) habitDays += daysBetween(startDate, todayStr) + 1;
+  }
+  res.json({ days, exercises, weights, habitDays, range });
 });
 
 // ---------- settings, calendar, export ----------

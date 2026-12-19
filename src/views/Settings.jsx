@@ -30,7 +30,7 @@ export default function Settings() {
   }
 
   return (
-    <div className="view">
+    <div className="view settings-copy">
       <header className="view-head">
         <div>
           <h1 className="view-title">Settings</h1>

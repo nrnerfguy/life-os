@@ -147,8 +147,9 @@ export default function Progress() {
   };
   const tasks = sum(days, 'tasks');
   const workouts = sum(days, 'workouts');
+  const habitDays = Number(data.habitDays) || 0;
   const habitPct =
-    data.habitCount > 0 ? Math.round((sum(days, 'habits') / (data.habitCount * range)) * 100) : 0;
+    habitDays > 0 ? Math.min(100, Math.round((sum(days, 'habits') / habitDays) * 100)) : 0;
   const moodAvg = avg(days, 'mood');
   const energyAvg = avg(days, 'energy');
   const weightPoints = data.weights.map((w) => ({ date: w.date, value: w.weight }));

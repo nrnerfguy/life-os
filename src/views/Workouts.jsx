@@ -361,7 +361,7 @@ export default function Workouts() {
       )}
 
       {groups.map((g) => (
-        <section className="card" key={g.date}>
+        <section className="card workout-day" key={g.date}>
           <h3 className="day-heading">{formatLongDate(g.date)}</h3>
           <ul className="list">
             {g.items.map((w) => (

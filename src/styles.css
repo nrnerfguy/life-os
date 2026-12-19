@@ -1391,6 +1391,38 @@ a:focus-visible,
   margin: 40px auto 0;
 }
 
+.error-card .view-title {
+  font-size: clamp(1.7rem, 2.6vw, 2.05rem);
+}
+
+.settings-copy .card > p.muted {
+  max-width: 74ch;
+}
+
+.check .task-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.35;
+  min-width: 0;
+}
+
+.task-sub {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.day-foot .btn {
+  margin-left: auto;
+}
+
+@media (min-width: 901px) {
+  .card.workout-day {
+    padding: 20px 26px;
+    gap: 10px;
+  }
+}
+
 @media (max-width: 700px) {
   .table-wrap {
     overflow-x: visible;

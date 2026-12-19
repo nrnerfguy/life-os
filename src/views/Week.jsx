@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   api,
   localDate,
@@ -9,6 +9,7 @@ import {
   eventTime,
 } from '../api.js';
 import Loading from '../Loading.jsx';
+import ErrorCard from '../ErrorCard.jsx';
 
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
@@ -19,24 +20,31 @@ export default function Week({ onOpenDay }) {
   const [cal, setCal] = useState({ configured: false, events: [], error: null });
   const [error, setError] = useState('');
   const [drafts, setDrafts] = useState({});
+  const loadId = useRef(0);
+  // Always load the week that is on screen now, even from an older click handler.
+  const startRef = useRef(start);
+  startRef.current = start;
 
   const load = useCallback(async () => {
+    const target = startRef.current;
+    const id = ++loadId.current;
     try {
       const [week, calendar] = await Promise.all([
-        api.get(`/week?start=${start}`),
+        api.get(`/week?start=${target}`),
         api.get('/calendar'),
       ]);
+      if (id !== loadId.current) return; // A newer load started while this one ran.
       setData(week);
       setCal(calendar);
       setError('');
     } catch (err) {
-      setError(err.message);
+      if (id === loadId.current) setError(err.message);
     }
-  }, [start]);
+  }, []);
 
   useEffect(() => {
     load();
-  }, [load]);
+  }, [start, load]);
 
   async function run(fn) {
     setError('');
@@ -58,16 +66,37 @@ export default function Week({ onOpenDay }) {
     });
   }
 
-  if (!data) {
+  const isThisWeek = start === startOfWeek(today);
+
+  if (!data || data.start !== start) {
+    if (error) {
+      return (
+        <ErrorCard title="Could not load this week" message={error}>
+          <button
+            className="btn primary"
+            onClick={() => {
+              setError('');
+              load();
+            }}
+          >
+            Try again
+          </button>
+          {!isThisWeek && (
+            <button className="btn ghost" onClick={() => setStart(startOfWeek(today))}>
+              Back to this week
+            </button>
+          )}
+        </ErrorCard>
+      );
+    }
     return (
       <div className="view">
-        {error ? <div className="alert">{error}</div> : <Loading />}
+        <Loading />
       </div>
     );
   }
 
   const end = data.end;
-  const isThisWeek = start === startOfWeek(today);
 
   return (
     <div className="view">
@@ -162,11 +191,13 @@ export default function Week({ onOpenDay }) {
               )}
 
               <div className="day-foot">
-                <span className="hint">
-                  {done}/{day.tasks.length} {day.tasks.length === 1 ? 'task' : 'tasks'},{' '}
-                  {day.meals.length} {day.meals.length === 1 ? 'meal' : 'meals'}, {day.workouts}{' '}
-                  {day.workouts === 1 ? 'exercise' : 'exercises'}
-                </span>
+                {(day.tasks.length > 0 || day.meals.length > 0 || day.workouts > 0) && (
+                  <span className="hint">
+                    {done}/{day.tasks.length} {day.tasks.length === 1 ? 'task' : 'tasks'},{' '}
+                    {day.meals.length} {day.meals.length === 1 ? 'meal' : 'meals'}, {day.workouts}{' '}
+                    {day.workouts === 1 ? 'exercise' : 'exercises'}
+                  </span>
+                )}
                 <button className="btn ghost small" onClick={() => onOpenDay(day.date)}>
                   Open day
                 </button>

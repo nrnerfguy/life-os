@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { localDate } from './api.js';
 import Today from './views/Today.jsx';
 import Week from './views/Week.jsx';
@@ -7,6 +7,7 @@ import Workouts from './views/Workouts.jsx';
 import Recipes from './views/Recipes.jsx';
 import Progress from './views/Progress.jsx';
 import Settings from './views/Settings.jsx';
+import ErrorCard from './ErrorCard.jsx';
 import {
   IconToday,
   IconWeek,
@@ -48,29 +49,41 @@ class ErrorBoundary extends React.Component {
   render() {
     if (this.state.failed) {
       return (
-        <div className="view">
-          <div className="card crash-card">
-            <h1 className="view-title">Something went wrong</h1>
-            <p className="muted">
-              This page hit an unexpected error. Your data is safe. Reload the window to try again.
-            </p>
-            <div>
-              <button className="btn primary" onClick={() => window.location.reload()}>
-                Reload
-              </button>
-            </div>
-          </div>
-        </div>
+        <ErrorCard
+          title="Something went wrong"
+          message="This page hit an unexpected error. Your data is safe. Reload the window to try again."
+        >
+          <button className="btn primary" onClick={() => window.location.reload()}>
+            Reload
+          </button>
+        </ErrorCard>
       );
     }
     return this.props.children;
   }
 }
 
+const TAB_KEY = 'life-os-tab';
+
+function savedTab() {
+  try {
+    const saved = window.localStorage.getItem(TAB_KEY);
+    if (TABS.some((t) => t.id === saved)) return saved;
+  } catch {}
+  return 'today';
+}
+
 export default function App() {
-  const [tab, setTab] = useState('today');
+  const [tab, setTab] = useState(savedTab);
   const [focusDate, setFocusDate] = useState(localDate());
   const Current = TABS.find((t) => t.id === tab)?.View || Today;
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(TAB_KEY, tab);
+    } catch {}
+    window.scrollTo(0, 0);
+  }, [tab]);
 
   return (
     <div className="shell">
@@ -122,6 +135,7 @@ export default function App() {
               key={t.id}
               className={`tab-btn ${tab === t.id ? 'active' : ''}`}
               onClick={() => setTab(t.id)}
+              aria-current={tab === t.id ? 'page' : undefined}
             >
               <Icon />
               <span>{t.label}</span>

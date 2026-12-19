@@ -223,6 +223,8 @@ function showWindow(target) {
 
   win.on('close', () => {
     if (!win) return;
+    // Do not store the full-screen size; keep the last normal window bounds.
+    if (win.isFullScreen && win.isFullScreen()) return;
     const bounds = win.isMaximized && win.isMaximized() ? win.getNormalBounds() : win.getBounds();
     saveWindowState(windowStateFile(), bounds);
   });

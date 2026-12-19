@@ -148,6 +148,7 @@ function needsRebuild(repoRoot, builtCommit) {
       'desktop/updater.cjs',
       'desktop/window-state.cjs',
       'desktop/menu.cjs',
+      'desktop/afterPack.cjs',
       'desktop/package.json',
     ],
     repoRoot
