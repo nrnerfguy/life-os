@@ -1234,21 +1234,27 @@ a:focus-visible,
   color: var(--muted);
 }
 
-.t-group td {
-  border-top: 1px solid var(--line);
-}
-
-.t-group:first-child th,
-.t-group:first-child td {
-  border-top: none;
+/* Draw the section divider inside each day cell instead of a top border, so the
+   selected and today rails run through group rows and the notes row with no gap. */
+.t-group td,
+.t-note-wrap {
+  background-image: linear-gradient(var(--line), var(--line));
+  background-size: 100% 1px;
+  background-position: 0 0;
+  background-repeat: no-repeat;
 }
 
 .t-group:first-child th {
+  border-top: none;
   padding-top: 10px !important;
 }
 
+.t-group:first-child td {
+  background-image: none;
+}
+
 .t-group td.is-today {
-  background: rgba(31, 107, 71, 0.07);
+  background-color: rgba(31, 107, 71, 0.07);
 }
 
 .t-group td.is-selected {
@@ -1417,7 +1423,14 @@ a:focus-visible,
 .t-note-wrap {
   text-align: center;
   padding: 4px 0 5px !important;
-  border-top: 1px solid var(--line);
+}
+
+.t-note-wrap.is-today {
+  background-color: rgba(31, 107, 71, 0.07);
+}
+
+.t-note-wrap.is-selected {
+  box-shadow: inset 1.5px 0 0 rgba(17, 19, 17, 0.22), inset -1.5px 0 0 rgba(17, 19, 17, 0.22);
 }
 
 .t-note-btn {

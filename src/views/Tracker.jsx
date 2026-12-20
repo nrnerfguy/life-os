@@ -566,26 +566,19 @@ export default function Tracker() {
               </tr>
             </thead>
             <tbody>
-              {groups.map((group, groupIndex) => {
-                // The selected rail joins the top rows to Morning, then breaks
-                // again at After school and Night so groups stay separate.
-                const joinsTop = groupIndex === 0;
+              {groups.map((group) => {
                 return (
                   <React.Fragment key={group.key}>
                     <tr className="t-group">
                       <th scope="row">{group.label}</th>
-                      {joinsTop ? (
-                        data.days.map((date) => (
-                          <td
-                            key={date}
-                            className={`t-group-cell ${date === today ? 'is-today' : ''} ${
-                              date === selected ? 'is-selected' : ''
-                            }`}
-                          />
-                        ))
-                      ) : (
-                        <td colSpan={data.days.length} />
-                      )}
+                      {data.days.map((date) => (
+                        <td
+                          key={date}
+                          className={`${date === today ? 'is-today' : ''} ${
+                            date === selected ? 'is-selected' : ''
+                          }`}
+                        />
+                      ))}
                     </tr>
                     {group.habits.map((habit) => (
                       <tr key={habit.key}>
@@ -666,11 +659,14 @@ export default function Tracker() {
                   const meta = data.meta[date];
                   const rating = metaRating(meta);
                   const note = metaNote(meta);
+                  const cellClass = `t-note-wrap ${date === today ? 'is-today' : ''} ${
+                    date === selected ? 'is-selected' : ''
+                  }`;
                   if (date > today || (rating == null && !note)) {
-                    return <td key={date} className="t-note-wrap" />;
+                    return <td key={date} className={cellClass} />;
                   }
                   return (
-                    <td key={date} className="t-note-wrap">
+                    <td key={date} className={cellClass}>
                       <button
                         type="button"
                         className="t-note-btn"
