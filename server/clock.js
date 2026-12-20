@@ -60,6 +60,21 @@ export function zoneHour(date, timeZone) {
   return Number.isFinite(hour) ? hour % 24 : 0;
 }
 
+// Minutes since midnight (0 to 1439) for a moment, seen from the user's time zone.
+export function zoneMinutes(date, timeZone) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const hour = Number(parts.find((part) => part.type === 'hour')?.value);
+  const minute = Number(parts.find((part) => part.type === 'minute')?.value);
+  const h = Number.isFinite(hour) ? hour % 24 : 0;
+  const m = Number.isFinite(minute) ? minute : 0;
+  return h * 60 + m;
+}
+
 // Milliseconds from a moment until the next calendar day starts in the user's
 // time zone. Days can be 23 or 25 hours long when clocks change.
 export function msUntilNextDay(date, timeZone) {

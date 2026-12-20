@@ -2,7 +2,18 @@
 // The packaged app loads this file from the life-os folder (through bootstrap.cjs
 // and launcher.cjs), so updates from the repo change the window too.
 
-const { app, BrowserWindow, Menu, dialog, screen, shell, ipcMain } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  dialog,
+  screen,
+  shell,
+  ipcMain,
+  Tray,
+  nativeImage,
+  Notification,
+} = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -21,11 +32,15 @@ const LOG_LIMIT = 300000;
 let win = null;
 let serverProcess = null;
 let serverFailed = false;
+let errorShown = false;
 let quitting = false;
 let starting = false;
 let updating = false;
 let errorTail = '';
 let context = { repoRoot: null, nodeBin: null };
+let tray = null;
+let quickWin = null;
+let quickBlurTimer = null;
 
 // ---------- data folder and log file ----------
 
@@ -208,8 +223,9 @@ function showErrorPage(err) {
   const message = String((err && err.message) || err || 'Something went wrong.');
   log('Error shown in window:', message.replace(/\n+/g, ' | '));
   const hint =
-    'Close this window, then open Life OS again. If it still fails, open Life OS → Open Data Folder and read life-os.log.';
+    'Close this window, then open Life OS again from the menu bar icon or the Dock. If it still fails, open Life OS → Open Data Folder and read life-os.log.';
   try {
+    errorShown = true;
     loadPage(errorPageUrl('Life OS could not start', message, hint));
     return true;
   } catch {
@@ -234,6 +250,7 @@ function onceLoaded(target, timeoutMs) {
 }
 
 function createWindow() {
+  errorShown = false;
   const saved = loadWindowState(windowStateFile(), (bounds) =>
     screen && typeof screen.getDisplayMatching === 'function'
       ? screen.getDisplayMatching(bounds).workArea
@@ -254,17 +271,26 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      // Keep the Daily Photo reminder timer running when the window is hidden in the menu bar.
+      backgroundThrottling: false,
     },
   });
 
   log('Window created.', saved ? `Restored bounds ${JSON.stringify(saved)}` : 'Default size');
 
-  win.on('close', () => {
+  win.on('close', (event) => {
     if (!win) return;
     // Do not store the full-screen size; keep the last normal window bounds.
-    if (win.isFullScreen && win.isFullScreen()) return;
-    const bounds = win.isMaximized && win.isMaximized() ? win.getNormalBounds() : win.getBounds();
-    saveWindowState(windowStateFile(), bounds);
+    if (!(win.isFullScreen && win.isFullScreen())) {
+      const bounds = win.isMaximized && win.isMaximized() ? win.getNormalBounds() : win.getBounds();
+      saveWindowState(windowStateFile(), bounds);
+    }
+    // Closing the main window hides it in the menu bar. Use Quit Life OS or Cmd+Q to stop it.
+    // An error page closes for real, so the hint to close and open again works.
+    if (!quitting && !errorShown) {
+      event.preventDefault();
+      win.hide();
+    }
   });
   win.on('closed', () => {
     win = null;
@@ -275,6 +301,12 @@ function createWindow() {
     return { action: 'deny' };
   });
   if (win.webContents.on) {
+    win.webContents.on('did-finish-load', () => {
+      try {
+        const url = win && win.webContents ? win.webContents.getURL() : '';
+        if (url && !url.startsWith('data:')) errorShown = false;
+      } catch {}
+    });
     win.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (isMainFrame === false || errorCode === -3) return;
       if (!validatedURL || String(validatedURL).startsWith('data:')) return;
@@ -299,7 +331,8 @@ function createWindow() {
 function showInfo(message, detail) {
   const options = { type: 'info', title: 'Life OS', message };
   if (detail) options.detail = detail;
-  if (win) dialog.showMessageBox(win, options).catch(() => {});
+  const parent = win && win.isVisible && win.isVisible() ? win : null;
+  if (parent) dialog.showMessageBox(parent, options).catch(() => {});
   else dialog.showMessageBox(options).catch(() => {});
 }
 
@@ -404,12 +437,304 @@ function setupMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenu({ checkForUpdates, openFolder })));
 }
 
-// Let the Settings button ask the window to check for updates.
+// ---------- menu bar quick panel ----------
+
+function macTimeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch {
+    return '';
+  }
+}
+
+// Small JSON request from the desktop wrapper to the local Life OS server.
+function apiRequest(method, apiPath, body) {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    const headers = payload
+      ? { 'Content-Type': 'application/json', 'Content-Length': payload.length }
+      : {};
+    const req = http.request(
+      { host: '127.0.0.1', port: Number(PORT), path: apiPath, method, headers },
+      (res) => {
+        let text = '';
+        res.on('data', (chunk) => {
+          text += chunk;
+        });
+        res.on('end', () => {
+          let data = null;
+          try {
+            data = text ? JSON.parse(text) : null;
+          } catch {}
+          if (res.statusCode >= 200 && res.statusCode < 300) resolve(data);
+          else {
+            reject(
+              new Error((data && data.error) || `Life OS answered with code ${res.statusCode}.`)
+            );
+          }
+        });
+      }
+    );
+    req.on('error', () => reject(new Error('Life OS is still starting. Try again in a moment.')));
+    req.setTimeout(10000, () => req.destroy(new Error('Life OS took too long to answer.')));
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+function hideQuickPanel() {
+  if (quickWin && quickWin.isVisible()) quickWin.hide();
+}
+
+function showMainWindow() {
+  hideQuickPanel();
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    return;
+  }
+  if (!starting && !quitting) openApp();
+}
+
+function createQuickPanel() {
+  if (quickWin) return quickWin;
+  quickWin = new BrowserWindow({
+    width: 340,
+    height: 560,
+    show: false,
+    frame: false,
+    resizable: false,
+    fullscreenable: false,
+    minimizable: false,
+    maximizable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    backgroundColor: '#f5f5f2',
+    webPreferences: {
+      preload: path.join(__dirname, 'quick-preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  try {
+    quickWin.setAlwaysOnTop(true, 'floating');
+  } catch {}
+  quickWin.on('blur', () => {
+    if (!quickWin || quitting) return;
+    if (quickWin.webContents.isDevToolsOpened && quickWin.webContents.isDevToolsOpened()) return;
+    clearTimeout(quickBlurTimer);
+    quickBlurTimer = setTimeout(() => {
+      if (quickWin && !quickWin.isFocused() && !quitting) quickWin.hide();
+    }, 150);
+  });
+  quickWin.on('close', (event) => {
+    if (!quitting) {
+      event.preventDefault();
+      quickWin.hide();
+    }
+  });
+  quickWin.on('closed', () => {
+    quickWin = null;
+  });
+  quickWin.loadFile(path.join(__dirname, 'quick.html')).catch((err) => {
+    log('Could not load the quick panel:', String((err && err.message) || err));
+  });
+  return quickWin;
+}
+
+function positionQuickPanel() {
+  if (!quickWin) return;
+  const width = 340;
+  const height = 560;
+  const bounds = tray && tray.getBounds ? tray.getBounds() : null;
+  let display = null;
+  if (bounds && screen && screen.getDisplayNearestPoint) {
+    display = screen.getDisplayNearestPoint({ x: bounds.x, y: bounds.y });
+  } else if (screen && screen.getPrimaryDisplay) {
+    display = screen.getPrimaryDisplay();
+  }
+  const area = (display && display.workArea) || { x: 0, y: 0, width: 1440, height: 900 };
+  let x = bounds
+    ? Math.round(bounds.x + bounds.width / 2 - width / 2)
+    : area.x + area.width - width - 12;
+  let y = bounds ? Math.round(bounds.y + bounds.height + 6) : area.y + 12;
+  if (bounds && bounds.y > area.y + area.height / 2) {
+    y = Math.round(bounds.y - height - 6);
+  }
+  x = Math.min(Math.max(x, area.x + 8), area.x + area.width - width - 8);
+  y = Math.min(Math.max(y, area.y + 8), area.y + area.height - height - 8);
+  quickWin.setPosition(x, y, false);
+}
+
+function showQuickPanel() {
+  const panel = createQuickPanel();
+  clearTimeout(quickBlurTimer);
+  positionQuickPanel();
+  panel.show();
+  panel.focus();
+  const sendShow = () => {
+    if (!panel || panel.isDestroyed()) return;
+    panel.webContents.send('life-os:quick-show');
+    panel.focus();
+  };
+  if (panel.webContents.isLoading && panel.webContents.isLoading()) {
+    panel.webContents.once('did-finish-load', sendShow);
+  } else {
+    sendShow();
+  }
+}
+
+function toggleQuickPanel() {
+  if (quickWin && quickWin.isVisible()) hideQuickPanel();
+  else showQuickPanel();
+}
+
+function trayIconPath() {
+  const candidates = [];
+  if (context.repoRoot) {
+    candidates.push(path.join(context.repoRoot, 'desktop', 'build', 'trayTemplate.png'));
+  }
+  candidates.push(path.join(process.resourcesPath, 'app', 'trayTemplate.png'));
+  candidates.push(path.join(__dirname, 'build', 'trayTemplate.png'));
+  return candidates.find((file) => fs.existsSync(file)) || '';
+}
+
+function setupTray() {
+  if (!Tray || tray) return;
+  const iconPath = trayIconPath();
+  if (!iconPath) {
+    log('Tray icon not found. Menu bar quick add is off.');
+    return;
+  }
+  try {
+    const icon = nativeImage.createFromPath(iconPath);
+    if (process.platform === 'darwin' && icon.setTemplateImage) icon.setTemplateImage(true);
+    tray = new Tray(icon);
+    tray.setToolTip('Life OS');
+    const menu = Menu.buildFromTemplate([
+      { label: 'Open Life OS', click: () => showMainWindow() },
+      { label: 'Quick Add…', click: () => showQuickPanel() },
+      { type: 'separator' },
+      { label: 'Check for Updates…', click: () => checkForUpdates() },
+      { label: 'Open Data Folder', click: () => openFolder('') },
+      { type: 'separator' },
+      { label: 'Quit Life OS', click: () => { quitting = true; app.quit(); } },
+    ]);
+    tray.on('click', () => toggleQuickPanel());
+    tray.on('right-click', () => tray.popUpContextMenu(menu));
+  } catch (err) {
+    log('Could not create the menu bar icon:', String((err && err.message) || err));
+  }
+}
+
+// Let the Settings button ask the window to check for updates, choose a folder
+// and show notifications. The quick panel has its own small set of actions.
 function setupIpc() {
   if (!ipcMain || typeof ipcMain.handle !== 'function') return;
   ipcMain.handle('life-os:check-updates', (event) => {
     if (!win || event.sender !== win.webContents) return { status: 'error' };
     return performUpdateCheck();
+  });
+  ipcMain.handle('life-os:choose-photo-folder', async (event, current) => {
+    if (!win || event.sender !== win.webContents) return { canceled: true, path: '' };
+    const fallback = app.getPath('pictures');
+    const defaultPath =
+      typeof current === 'string' && current && fs.existsSync(current) ? current : fallback;
+    const result = await dialog.showOpenDialog(win, {
+      title: 'Choose Daily Photo folder',
+      defaultPath,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return {
+      canceled: Boolean(result.canceled),
+      path: result.canceled ? '' : result.filePaths[0] || '',
+    };
+  });
+  ipcMain.handle('life-os:show-notification', (event, payload) => {
+    if (!win || event.sender !== win.webContents) return { ok: false };
+    try {
+      if (!Notification || (Notification.isSupported && !Notification.isSupported())) {
+        return { ok: false };
+      }
+      const title = String(payload?.title || 'Life OS').slice(0, 80);
+      const body = String(payload?.body || '').slice(0, 240);
+      new Notification({ title, body }).show();
+      return { ok: true };
+    } catch (err) {
+      log('Notification failed:', String((err && err.message) || err));
+      return { ok: false };
+    }
+  });
+  const fromQuick = (event) => Boolean(quickWin && event.sender === quickWin.webContents);
+  ipcMain.handle('life-os:quick-load', async (event) => {
+    if (!fromQuick(event)) return { error: 'Not allowed.' };
+    try {
+      const query = `tz=${encodeURIComponent(macTimeZone())}`;
+      const [day, todos] = await Promise.all([
+        apiRequest('GET', `/api/day?${query}`),
+        apiRequest('GET', `/api/todos?${query}`),
+      ]);
+      return {
+        today: day.today,
+        habits: (day.habits || [])
+          .filter((habit) => !habit.special)
+          .map((habit) => ({ key: habit.key, label: habit.label, done: habit.done })),
+        todos: (todos.todos || []).filter((todo) => !todo.done),
+      };
+    } catch (err) {
+      return { error: String((err && err.message) || 'Could not load today.') };
+    }
+  });
+  ipcMain.handle('life-os:quick-add-todo', async (event, text) => {
+    if (!fromQuick(event)) return { error: 'Not allowed.' };
+    const value = String(text || '').trim();
+    if (!value) return { error: 'Write a task first.' };
+    try {
+      await apiRequest('POST', `/api/todos?tz=${encodeURIComponent(macTimeZone())}`, {
+        text: value,
+      });
+      return { ok: true };
+    } catch (err) {
+      return { error: String((err && err.message) || 'Could not add the task.') };
+    }
+  });
+  ipcMain.handle('life-os:quick-toggle-habit', async (event, habit) => {
+    if (!fromQuick(event)) return { error: 'Not allowed.' };
+    try {
+      const tz = macTimeZone();
+      const query = `tz=${encodeURIComponent(tz)}`;
+      const day = await apiRequest('GET', `/api/day?${query}`);
+      const item = (day.habits || []).find((entry) => entry.key === habit && !entry.special);
+      if (!item) return { error: 'That habit cannot be ticked here.' };
+      await apiRequest('POST', '/api/tracker/toggle', { date: day.today, habit, tz });
+      return { ok: true };
+    } catch (err) {
+      return { error: String((err && err.message) || 'Could not tick that habit.') };
+    }
+  });
+  ipcMain.handle('life-os:quick-toggle-todo', async (event, id) => {
+    if (!fromQuick(event)) return { error: 'Not allowed.' };
+    try {
+      await apiRequest(
+        'POST',
+        `/api/todos/${Number(id)}/toggle?tz=${encodeURIComponent(macTimeZone())}`,
+        {}
+      );
+      return { ok: true };
+    } catch (err) {
+      return { error: String((err && err.message) || 'Could not change the task.') };
+    }
+  });
+  ipcMain.handle('life-os:quick-open-app', (event) => {
+    if (!fromQuick(event)) return { ok: false };
+    showMainWindow();
+    return { ok: true };
+  });
+  ipcMain.handle('life-os:quick-hide', (event) => {
+    if (!fromQuick(event)) return { ok: false };
+    hideQuickPanel();
+    return { ok: true };
   });
 }
 
@@ -531,12 +856,7 @@ if (!gotLock) {
       fs.mkdirSync(path.dirname(ackFile), { recursive: true });
       fs.writeFileSync(ackFile, String(Date.now()));
     } catch {}
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.focus();
-    } else if (!starting && !quitting) {
-      openApp();
-    }
+    showMainWindow();
   });
 
   app
@@ -544,21 +864,23 @@ if (!gotLock) {
     .then(() => {
       setupMenu();
       setupIpc();
+      setupTray();
       return openApp();
     })
     .catch(fail);
 
   app.on('activate', () => {
-    if (!win && !starting && !quitting) openApp();
+    showMainWindow();
   });
 }
 
 app.on('window-all-closed', () => {
-  app.quit();
+  if (quitting) app.quit();
 });
 
 app.on('before-quit', () => {
   quitting = true;
+  clearTimeout(quickBlurTimer);
   log('Quitting.');
   stopServer();
 });

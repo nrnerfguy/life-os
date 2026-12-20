@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api, formatLongDate, timeZoneName } from '../api.js';
+import { api, formatLongDate, formatShortDate, timeZoneName } from '../api.js';
 import Loading from '../Loading.jsx';
 import ErrorCard from '../ErrorCard.jsx';
 import Confetti, { useConfetti } from '../Confetti.jsx';
@@ -54,6 +54,8 @@ export default function Today({ goTo }) {
   const [checking, setChecking] = useState(false);
   const [busySlot, setBusySlot] = useState(null);
   const [actionError, setActionError] = useState('');
+  const [carrying, setCarrying] = useState(false);
+  const [carryFlash, setCarryFlash] = useState('');
   const [confetti, celebrate] = useConfetti();
   const loadId = useRef(0);
   const completeRef = useRef(null);
@@ -103,6 +105,25 @@ export default function Today({ goTo }) {
     if (completeRef.current === false && complete) celebrate();
     completeRef.current = complete;
   }, [data, celebrate]);
+
+  async function carryTasks() {
+    if (carrying) return;
+    setActionError('');
+    setCarryFlash('');
+    setCarrying(true);
+    try {
+      const res = await api.post('/plans/carry', { tz: timeZoneName() });
+      const titles = res.carried?.titles || [];
+      await load(true);
+      setCarryFlash(
+        `Moved ${titles.length} unfinished ${titles.length === 1 ? 'task' : 'tasks'} from ${formatShortDate(res.carried.fromDate)}.`
+      );
+    } catch (err) {
+      setActionError(err.message);
+    } finally {
+      setCarrying(false);
+    }
+  }
 
   async function togglePlanItem(slot) {
     setActionError('');
@@ -259,6 +280,23 @@ export default function Today({ goTo }) {
               </li>
             ))}
           </ul>
+        )}
+        {data.carry && data.carry.eligible > 0 && data.carry.openSlots > 0 && (
+          <div className="row wrap carry-row">
+            <button className="btn soft" onClick={carryTasks} disabled={carrying}>
+              {carrying
+                ? 'Moving…'
+                : `Move ${data.carry.items.length} unfinished ${
+                    data.carry.items.length === 1 ? 'task' : 'tasks'
+                  } to today`}
+            </button>
+            <span className="hint">From {formatShortDate(data.carry.fromDate)}.</span>
+          </div>
+        )}
+        {carryFlash && (
+          <p className="ok" role="status">
+            {carryFlash}
+          </p>
         )}
       </section>
 

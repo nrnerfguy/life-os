@@ -60,6 +60,17 @@ CREATE TABLE IF NOT EXISTS todos (
 );
 `);
 
+// Add newer columns to data files made by older versions.
+function ensureColumn(table, column, definition) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!columns.some((item) => item.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+ensureColumn('todos', 'due_date', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('recipe_book', 'favorite', 'INTEGER NOT NULL DEFAULT 0');
+
 export const getSetting = (key) => {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
   return row ? row.value : null;

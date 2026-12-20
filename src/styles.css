@@ -2475,6 +2475,132 @@ a.cal-event-title:hover {
   max-width: 74ch;
 }
 
+/* ---------- carry-over, to-do editing, restore, calendars, recipes ---------- */
+
+.carry-row {
+  margin-top: 12px;
+}
+
+.todo-add-row .todo-due-input,
+.todo-edit-form .todo-due-input {
+  flex: 0 0 156px;
+  width: 156px;
+}
+
+.general-todos .list-item {
+  flex-wrap: wrap;
+}
+
+.general-todos .check {
+  flex: 1 1 180px;
+}
+
+.todo-due {
+  flex: none;
+}
+
+.todo-due.overdue {
+  background: #fbeeec;
+  color: #8f2a22;
+}
+
+.todo-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  margin-left: auto;
+}
+
+.todo-actions .icon-btn {
+  margin: -4px -6px -4px 0;
+}
+
+.todo-edit-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 100%;
+}
+
+.todo-edit-form .grow {
+  flex: 1 1 180px;
+}
+
+.general-todos .list-item.is-editing {
+  align-items: stretch;
+}
+
+.restore-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fafaf8;
+}
+
+.restore-preview p {
+  margin: 0;
+}
+
+.reminder-form {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.reminder-check {
+  font-weight: 500;
+}
+
+.reminder-check span {
+  font-size: 0.92rem;
+}
+
+.google-calendars {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.calendar-picks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.calendar-pick {
+  align-items: center;
+}
+
+.calendar-pick span {
+  font-size: 0.92rem;
+}
+
+.recipe-search input {
+  width: 100%;
+}
+
+.recipe-fav-mark {
+  color: var(--green-deep);
+  font-size: 0.82rem;
+}
+
+.recipe-favorite-btn.on {
+  background: var(--green-soft);
+  border-color: transparent;
+  color: var(--green-deep);
+}
+
+.best-tag {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
 /* ---------- responsive ---------- */
 
 @media (max-width: 1050px) {

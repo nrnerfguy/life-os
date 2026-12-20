@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Life OS Quick Add</title>
+<style>
+  :root {
+    --bg: #f5f5f2;
+    --card: #ffffff;
+    --ink: #111311;
+    --text: #1c1f1c;
+    --muted: #6b716b;
+    --line: #e2e4df;
+    --line-soft: #eef0ec;
+    --green: #1f6b47;
+    --green-deep: #175237;
+    --green-soft: #e8f2ec;
+    --danger: #8f2a22;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body {
+    min-height: 100vh;
+    font-family: 'Figtree Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  .panel {
+    min-height: 100vh;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--bg);
+  }
+  .head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .brand {
+    font-family: 'Fraunces Variable', 'Iowan Old Style', Georgia, serif;
+    font-size: 1.25rem;
+    font-weight: 600;
+    color: var(--ink);
+    letter-spacing: -0.01em;
+  }
+  .date { color: var(--muted); font-size: 0.76rem; font-weight: 600; }
+  .add-form { display: flex; gap: 7px; }
+  input[type='text'] {
+    flex: 1;
+    min-width: 0;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 12px;
+    color: var(--text);
+    font: inherit;
+    outline: none;
+  }
+  input[type='text']:focus { border-color: var(--green); box-shadow: 0 0 0 3px rgba(31, 107, 71, 0.14); }
+  input::placeholder { color: #8b918b; }
+  button { font: inherit; cursor: pointer; }
+  .add-form button {
+    border: none;
+    border-radius: 10px;
+    background: var(--green);
+    color: #fff;
+    font-weight: 600;
+    padding: 10px 14px;
+  }
+  .add-form button:hover:not(:disabled) { background: var(--green-deep); }
+  .add-form button:disabled { opacity: 0.5; cursor: default; }
+  .error {
+    margin: 8px 0 0;
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: #fbeeec;
+    color: var(--danger);
+    font-size: 0.82rem;
+  }
+  .group { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+  .group h2 {
+    margin: 0;
+    font-size: 0.67rem;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .todos {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    max-height: 138px;
+    overflow-y: auto;
+    background: var(--card);
+    border: 1px solid var(--line-soft);
+    border-radius: 12px;
+  }
+  .todos:empty { display: none; }
+  .todo {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 8px 11px;
+    border-bottom: 1px solid var(--line-soft);
+    font-size: 0.88rem;
+  }
+  .todo:last-child { border-bottom: none; }
+  .todo input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--green); flex: none; cursor: pointer; }
+  .todo span { overflow-wrap: anywhere; }
+  .empty { margin: 0; color: var(--muted); font-size: 0.82rem; }
+  .habits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .habit {
+    text-align: left;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--card);
+    color: var(--text);
+    padding: 8px 10px;
+    font-size: 0.8rem;
+    font-weight: 550;
+    line-height: 1.25;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 38px;
+  }
+  .habit::before {
+    content: '';
+    width: 13px;
+    height: 13px;
+    border-radius: 4px;
+    border: 1.5px solid #c9cec8;
+    flex: none;
+  }
+  .habit:hover { border-color: #c5cbc4; }
+  .habit.on { background: var(--green-soft); border-color: transparent; color: var(--green-deep); }
+  .habit.on::before {
+    border-color: var(--green);
+    background: var(--green) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.2 2.2 4.6-4.9' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/11px no-repeat;
+  }
+  .foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+  .ghost {
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: transparent;
+    color: var(--ink);
+    padding: 6px 11px;
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+  .ghost:hover { background: #eef0ec; }
+  .link { border: none; background: none; color: var(--muted); font-size: 0.8rem; padding: 6px 2px; }
+  .link:hover { color: var(--ink); }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main class="panel">
+  <header class="head">
+    <span class="brand">Life OS</span>
+    <span class="date" id="date"></span>
+  </header>
+  <section>
+    <form id="add-form" class="add-form" autocomplete="off">
+      <input id="todo-input" type="text" maxlength="300" placeholder="Add a to-do…" aria-label="New to-do">
+      <button type="submit" id="add-btn">Add</button>
+    </form>
+    <p id="error" class="error" role="alert" hidden></p>
+  </section>
+  <section class="group" aria-label="Open to-dos">
+    <h2>Open to-dos</h2>
+    <ul id="todos" class="todos"></ul>
+    <p id="todos-empty" class="empty" hidden>No open to-dos.</p>
+  </section>
+  <section class="group" aria-label="Today's habits">
+    <h2>Today's habits</h2>
+    <div id="habits" class="habits"></div>
+  </section>
+  <footer class="foot">
+    <button id="open-app" type="button" class="ghost">Open Life OS</button>
+    <button id="hide" type="button" class="link">Hide</button>
+  </footer>
+</main>
+<script>
+  const api = window.quickOS;
+  const addForm = document.getElementById('add-form');
+  const addInput = document.getElementById('todo-input');
+  const addButton = document.getElementById('add-btn');
+  const errorBox = document.getElementById('error');
+  const todoList = document.getElementById('todos');
+  const todosEmpty = document.getElementById('todos-empty');
+  const habitBox = document.getElementById('habits');
+  const dateLabel = document.getElementById('date');
+  let state = null;
+
+  function showError(message) {
+    errorBox.textContent = message || '';
+    errorBox.hidden = !message;
+  }
+
+  function formatDate(dateStr) {
+    if (!dateStr) return '';
+    const [y, m, d] = dateStr.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+    });
+  }
+
+  function render() {
+    if (!state) return;
+    dateLabel.textContent = formatDate(state.today);
+    todoList.textContent = '';
+    for (const todo of state.todos || []) {
+      const item = document.createElement('li');
+      item.className = 'todo';
+      const label = document.createElement('label');
+      label.style.display = 'flex';
+      label.style.gap = '9px';
+      label.style.alignItems = 'flex-start';
+      label.style.cursor = 'pointer';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.addEventListener('change', () => toggleTodo(todo.id));
+      const text = document.createElement('span');
+      text.textContent = todo.text;
+      label.append(input, text);
+      item.append(label);
+      todoList.append(item);
+    }
+    todosEmpty.hidden = (state.todos || []).length > 0;
+
+    habitBox.textContent = '';
+    for (const habit of state.habits || []) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'habit' + (habit.done ? ' on' : '');
+      button.setAttribute('aria-pressed', habit.done ? 'true' : 'false');
+      button.textContent = habit.label;
+      button.addEventListener('click', () => toggleHabit(habit.key));
+      habitBox.append(button);
+    }
+  }
+
+  async function load() {
+    try {
+      const res = await api.load();
+      if (res.error) {
+        showError(res.error);
+        return;
+      }
+      state = res;
+      showError('');
+      render();
+    } catch {
+      showError('Could not load today.');
+    }
+  }
+
+  async function toggleTodo(id) {
+    showError('');
+    const res = await api.toggleTodo(id);
+    if (res.error) {
+      showError(res.error);
+      load();
+      return;
+    }
+    await load();
+  }
+
+  async function toggleHabit(key) {
+    showError('');
+    const res = await api.toggleHabit(key);
+    if (res.error) {
+      showError(res.error);
+      return;
+    }
+    await load();
+  }
+
+  addForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const text = addInput.value.trim();
+    if (!text) return;
+    showError('');
+    addButton.disabled = true;
+    try {
+      const res = await api.addTodo(text);
+      if (res.error) {
+        showError(res.error);
+        return;
+      }
+      addInput.value = '';
+      addInput.focus();
+      await load();
+    } finally {
+      addButton.disabled = false;
+    }
+  });
+
+  document.getElementById('open-app').addEventListener('click', () => api.openApp());
+  document.getElementById('hide').addEventListener('click', () => api.hide());
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') api.hide();
+  });
+  api.onShow(() => {
+    setTimeout(load, 0);
+    setTimeout(() => addInput.focus(), 40);
+  });
+  addInput.focus();
+  load();
+</script>
+</body>
+</html>

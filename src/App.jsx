@@ -5,6 +5,7 @@ import Workouts from './views/Workouts.jsx';
 import Recipes from './views/Recipes.jsx';
 import Settings from './views/Settings.jsx';
 import ErrorCard from './ErrorCard.jsx';
+import { api, timeZoneName } from './api.js';
 import {
   IconToday,
   IconTracker,
@@ -82,6 +83,41 @@ export default function App() {
     window.scrollTo(0, 0);
     document.title = `${active.label} · Life OS`;
   }, [tab]);
+
+  // Ask the server when the Daily Photo reminder is due, then show one Mac
+  // notification for the day. The server tracks the day in the Mac's time zone.
+  useEffect(() => {
+    if (!window.lifeOS || typeof window.lifeOS.showNotification !== 'function') {
+      return undefined;
+    }
+    let live = true;
+    let busy = false;
+    const checkReminder = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const tz = timeZoneName();
+        const state = await api.get(`/photo-reminder?tz=${encodeURIComponent(tz)}`);
+        if (!live || !state?.shouldNotify) return;
+        const claim = await api.post('/photo-reminder/claim', { tz });
+        if (live && claim?.notify) {
+          await window.lifeOS.showNotification('Life OS', "Take today's photo.");
+        }
+      } catch {
+        // Try again on the next check. A reminder must never break the app.
+      } finally {
+        busy = false;
+      }
+    };
+    checkReminder();
+    const timer = setInterval(checkReminder, 30000);
+    window.addEventListener('focus', checkReminder);
+    return () => {
+      live = false;
+      clearInterval(timer);
+      window.removeEventListener('focus', checkReminder);
+    };
+  }, []);
 
   return (
     <div className="shell">

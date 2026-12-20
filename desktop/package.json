@@ -29,6 +29,8 @@
       "window-state.cjs",
       "menu.cjs",
       "preload.cjs",
+      "quick-preload.cjs",
+      "quick.html",
       "package.json"
     ],
     "extraResources": [
@@ -43,6 +45,14 @@
       {
         "from": "repo.json",
         "to": "repo.json"
+      },
+      {
+        "from": "build/trayTemplate.png",
+        "to": "app/trayTemplate.png"
+      },
+      {
+        "from": "build/trayTemplate@2x.png",
+        "to": "app/trayTemplate@2x.png"
       }
     ],
     "afterPack": "afterPack.cjs",

@@ -123,6 +123,7 @@ export default function Workouts({ goTo }) {
   const [focusRowId, setFocusRowId] = useState(-1);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [editingCell, setEditingCell] = useState(null);
   const [flash, setFlash] = useState('');
   const [viewDay, setViewDay] = useState('');
   const [progressExercise, setProgressExercise] = useState('');
@@ -284,6 +285,23 @@ export default function Workouts({ goTo }) {
   const best = points.reduce((top, point) => (point.weight > top ? point.weight : top), 0);
   const delta = latest && first ? Math.round((latest.weight - first.weight) * 10) / 10 : 0;
 
+  // A "New best" mark for each lift that was higher than every earlier lift
+  // of the same exercise. Ties do not count as a new best.
+  const prKeys = new Set();
+  const bestSoFar = new Map();
+  for (const day of [...days].sort((a, b) => a.date.localeCompare(b.date))) {
+    for (const name of exercises) {
+      const entry = day.entries?.[name];
+      if (entry && typeof entry.weight === 'number') {
+        const prev = bestSoFar.get(name);
+        if (prev === undefined || entry.weight > prev) {
+          prKeys.add(`${day.date}|${name}`);
+          bestSoFar.set(name, entry.weight);
+        }
+      }
+    }
+  }
+
   const isBlank = (entry) => !entry.exercise && !entry.weight && !entry.reps;
   const isComplete = (entry) =>
     !!entry.exercise &&
@@ -299,6 +317,13 @@ export default function Workouts({ goTo }) {
     entriesComplete &&
     !hasDuplicates &&
     (rowForFormDate || form.place.trim().length > 0);
+  const canClear = Boolean(
+    editingCell &&
+      form.date === editingCell.date &&
+      form.entries.length === 1 &&
+      form.entries[0].exercise.trim() === editingCell.exercise &&
+      rowForFormDate?.entries?.[editingCell.exercise]
+  );
 
   let formHint;
   if (filledEntries.length === 0) {
@@ -353,6 +378,18 @@ export default function Workouts({ goTo }) {
       weight: Number(entry.weight),
       reps: Number(entry.reps),
     }));
+    const priorBests = new Map();
+    for (const entry of payload) {
+      let top = null;
+      for (const day of days) {
+        if (day.date === form.date) continue;
+        const old = day.entries?.[entry.exercise];
+        if (old && typeof old.weight === 'number' && (top === null || old.weight > top)) {
+          top = old.weight;
+        }
+      }
+      priorBests.set(entry.exercise, top);
+    }
     try {
       const res = await api.put(`/notion/cells?tz=${encodeURIComponent(timeZoneName())}`, {
         date: form.date,
@@ -372,17 +409,62 @@ export default function Workouts({ goTo }) {
       setViewDay(form.date);
       const saved = res.updated?.entries || [];
       const dayLabel = formatDayOption(form.date, '');
+      const newBests = payload
+        .filter((entry) => {
+          const prev = priorBests.get(entry.exercise);
+          return prev === null || entry.weight > prev;
+        })
+        .map((entry) => entry.exercise);
+      const bestText = newBests.length > 0 ? ` New best: ${newBests.join(', ')}.` : '';
       setFlash(
         saved.length === 1
-          ? `Saved ${saved[0].text} for ${saved[0].exercise} on ${dayLabel} in Notion.`
-          : `Saved ${saved.length} exercises on ${dayLabel} in Notion.`
+          ? `Saved ${saved[0].text} for ${saved[0].exercise} on ${dayLabel} in Notion.${bestText}`
+          : `Saved ${saved.length} exercises on ${dayLabel} in Notion.${bestText}`
       );
       clearTimeout(flashTimer.current);
       flashTimer.current = setTimeout(() => setFlash(''), 7000);
       const freshEntry = makeEntry();
       setForm((current) => ({ ...current, entries: [freshEntry] }));
       setFocusRowId(-1);
+      setEditingCell(null);
       setProgressExercise(payload[0].exercise);
+    } catch (err) {
+      setSaveError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function clearEntry() {
+    if (!canClear || saving) return;
+    const date = form.date;
+    const exercise = editingCell.exercise;
+    setSaving(true);
+    setSaveError('');
+    setFlash('');
+    try {
+      const res = await api.post(`/notion/cells/clear?tz=${encodeURIComponent(timeZoneName())}`, {
+        date,
+        exercise,
+      });
+      const prevToday = todayRef.current;
+      if (res.today) todayRef.current = res.today;
+      setData(res);
+      if (res.today) {
+        setForm((current) =>
+          prevToday && prevToday !== res.today && current.date === prevToday
+            ? { ...current, date: res.today }
+            : current
+        );
+      }
+      setViewDay(date);
+      setFlash(`Cleared ${exercise} on ${formatDayOption(date, '')} in Notion.`);
+      clearTimeout(flashTimer.current);
+      flashTimer.current = setTimeout(() => setFlash(''), 7000);
+      const freshEntry = makeEntry();
+      setForm((current) => ({ ...current, entries: [freshEntry] }));
+      setFocusRowId(-1);
+      setEditingCell(null);
     } catch (err) {
       setSaveError(err.message);
     } finally {
@@ -392,6 +474,7 @@ export default function Workouts({ goTo }) {
 
   function editEntry(exercise, entry) {
     const freshEntry = makeEntry();
+    setEditingCell({ date: viewDay, exercise });
     setForm((current) => ({
       ...current,
       date: viewDay,
@@ -564,6 +647,17 @@ export default function Workouts({ goTo }) {
             >
               + Add another exercise
             </button>
+            {canClear && (
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={clearEntry}
+                disabled={saving}
+                title="Remove this value from the Notion cell. The day row stays."
+              >
+                Clear this entry
+              </button>
+            )}
             <span className="hint">{formHint}</span>
           </div>
         </form>
@@ -625,6 +719,9 @@ export default function Workouts({ goTo }) {
                       <tr key={entry.name}>
                         <td data-label="Exercise">
                           <strong>{entry.name}</strong>
+                          {prKeys.has(`${activeDay.date}|${entry.name}`) && (
+                            <span className="tag on-tag best-tag">New best</span>
+                          )}
                         </td>
                         <td data-label="Value in Notion">{entry.text}</td>
                         <td data-label="Weight">

@@ -13,6 +13,12 @@ export default function GoogleSettingsCard() {
   const [gDisconnecting, setGDisconnecting] = useState(false);
   const [gMessage, setGMessage] = useState('');
   const [gError, setGError] = useState('');
+  const [gCalendars, setGCalendars] = useState(null);
+  const [gCalendarIds, setGCalendarIds] = useState([]);
+  const [gDays, setGDays] = useState(7);
+  const [gCalError, setGCalError] = useState('');
+  const [gCalSaving, setGCalSaving] = useState(false);
+  const [gCalMessage, setGCalMessage] = useState('');
   const gTries = useRef(0);
 
   async function refreshGoogle(announce = false) {
@@ -34,6 +40,23 @@ export default function GoogleSettingsCard() {
     }
   }
 
+  async function loadCalendars() {
+    setGCalError('');
+    try {
+      const result = await api.get('/google/calendars');
+      if (!result.ok) {
+        setGCalError(result.error || 'Could not read your Google calendars right now. Try again.');
+        return;
+      }
+      setGCalendars(result.calendars || []);
+      setGCalendarIds(result.selected || []);
+      setGDays(result.days === 14 ? 14 : 7);
+      setGCalError('');
+    } catch (err) {
+      setGCalError(err.message);
+    }
+  }
+
   async function loadGoogle() {
     const result = await refreshGoogle(false);
     if (result) {
@@ -48,6 +71,17 @@ export default function GoogleSettingsCard() {
   useEffect(() => {
     loadGoogle();
   }, []);
+
+  useEffect(() => {
+    if (gStatus?.connected) {
+      loadCalendars();
+    } else {
+      setGCalendars(null);
+      setGCalendarIds([]);
+      setGCalError('');
+      setGCalMessage('');
+    }
+  }, [gStatus?.connected]);
 
   useEffect(() => {
     const onFocus = () => {
@@ -118,6 +152,42 @@ export default function GoogleSettingsCard() {
     }
   }
 
+  function toggleCalendar(id) {
+    setGCalMessage('');
+    setGCalendarIds((current) =>
+      current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
+    );
+  }
+
+  async function saveCalendarPrefs() {
+    if (gCalSaving) return;
+    if (gCalendarIds.length === 0) {
+      setGCalError('Pick at least one calendar.');
+      return;
+    }
+    setGCalSaving(true);
+    setGCalError('');
+    setGCalMessage('');
+    try {
+      const result = await api.put('/google/calendars', {
+        calendar_ids: gCalendarIds,
+        days: gDays,
+      });
+      setGCalendarIds(result.calendar_ids);
+      setGDays(result.days);
+      setGStatus((current) =>
+        current
+          ? { ...current, days: result.days, calendar_ids: result.calendar_ids }
+          : current
+      );
+      setGCalMessage('Calendar settings saved.');
+    } catch (err) {
+      setGCalError(err.message);
+    } finally {
+      setGCalSaving(false);
+    }
+  }
+
   async function disconnectGoogle() {
     if (!window.confirm('Disconnect Google Calendar? Life OS removes the saved Google connection.')) {
       return;
@@ -132,6 +202,10 @@ export default function GoogleSettingsCard() {
       setGAwaiting(false);
       setGAuthUrl('');
       setGMessage('Google Calendar disconnected.');
+      setGCalendars(null);
+      setGCalendarIds([]);
+      setGCalError('');
+      setGCalMessage('');
     } catch (err) {
       setGError(err.message);
     } finally {
@@ -142,7 +216,7 @@ export default function GoogleSettingsCard() {
   return (
     <section className="card">
       <div className="card-head">
-        <h2>Google Calendar · Next 7 days</h2>
+        <h2>Google Calendar · Next {gDays} days</h2>
         {gStatus?.connected ? (
           <span className="tag on-tag">Connected</span>
         ) : (
@@ -150,8 +224,8 @@ export default function GoogleSettingsCard() {
         )}
       </div>
       <p className="muted">
-        Life OS shows the next 7 days of events from your main Google Calendar on the Dashboard.
-        It only reads your calendar. It never changes or deletes events.
+        Life OS shows events from the Google calendars you choose on the Dashboard. It only reads
+        your calendar. It never changes or deletes events.
       </p>
       <ol className="steps-list">
         <li>
@@ -311,9 +385,83 @@ export default function GoogleSettingsCard() {
           Google ended the last connection. Click Connect Google Calendar to connect again.
         </div>
       )}
+      {gStatus?.connected && (
+        <div className="stack-form google-calendars">
+          <div>
+            <h3 className="sub">Calendars on the Dashboard</h3>
+            {gCalError && (
+              <div className="alert" role="alert">
+                {gCalError}{' '}
+                <button
+                  type="button"
+                  className="btn ghost small"
+                  onClick={loadCalendars}
+                >
+                  Try again
+                </button>
+              </div>
+            )}
+            {!gCalendars && !gCalError && <p className="hint">Loading your calendars…</p>}
+            {gCalendars && gCalendars.length === 0 && (
+              <p className="empty">Google did not list any calendars for this account.</p>
+            )}
+            {gCalendars && gCalendars.length > 0 && (
+              <div className="calendar-picks">
+                {gCalendars.map((calendar) => (
+                  <label className="check calendar-pick" key={calendar.id}>
+                    <input
+                      type="checkbox"
+                      checked={gCalendarIds.includes(calendar.id)}
+                      onChange={() => toggleCalendar(calendar.id)}
+                    />
+                    <span>
+                      {calendar.name}
+                      {calendar.primary ? ' (main)' : ''}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="field narrow-field">
+            <span>Days on the Dashboard</span>
+            <div className="segmented" role="group" aria-label="Days on the Dashboard">
+              {[7, 14].map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  className={gDays === days ? 'on' : ''}
+                  onClick={() => {
+                    setGDays(days);
+                    setGCalMessage('');
+                  }}
+                  aria-pressed={gDays === days}
+                >
+                  {days} days
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="row wrap">
+            <button
+              type="button"
+              className="btn primary"
+              onClick={saveCalendarPrefs}
+              disabled={gCalSaving || !gCalendars || gCalendarIds.length === 0}
+            >
+              {gCalSaving ? 'Saving…' : 'Save calendar settings'}
+            </button>
+            {gCalMessage && (
+              <span className="ok" role="status">
+                {gCalMessage}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
       <p className="hint">
         The Client secret and Google connection stay only in the Life OS data folder on this Mac.
-        Backup files leave them out. Life OS only reads your events to show the next 7 days.
+        Backup files leave them out. Life OS only reads your events to show the next 7 or 14 days.
       </p>
     </section>
   );

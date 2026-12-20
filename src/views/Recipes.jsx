@@ -25,6 +25,8 @@ export default function Recipes() {
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [query, setQuery] = useState('');
+  const [favoriteBusy, setFavoriteBusy] = useState(false);
 
   async function load(selectId) {
     try {
@@ -81,6 +83,24 @@ export default function Recipes() {
     }
   }
 
+  async function toggleFavorite(recipe) {
+    if (favoriteBusy) return;
+    setFavoriteBusy(true);
+    setError('');
+    try {
+      const updated = await api.put(`/recipes/${recipe.id}/favorite`, {
+        favorite: !recipe.favorite,
+      });
+      setItems((current) =>
+        (current || []).map((item) => (item.id === updated.id ? updated : item))
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setFavoriteBusy(false);
+    }
+  }
+
   if (!items) {
     return (
       <div className="view">
@@ -98,7 +118,14 @@ export default function Recipes() {
     );
   }
 
-  const selected = items.find((recipe) => recipe.id === selectedId) || null;
+  const search = query.trim().toLowerCase();
+  const filtered = !search
+    ? items
+    : items.filter((recipe) => {
+        const fields = [recipe.name, recipe.site_name, ...(recipe.ingredients || [])];
+        return fields.some((text) => String(text || '').toLowerCase().includes(search));
+      });
+  const selected = filtered.find((recipe) => recipe.id === selectedId) || filtered[0] || null;
   const nutrition = selected?.nutrition || {};
   const extraMacros = EXTRA_MACROS.filter((field) => nutrition[field.key]);
   const hasAnyMacro =
@@ -163,6 +190,17 @@ export default function Recipes() {
 
       <div className="recipes-layout">
         <div className="recipe-list" aria-label="Recipe book">
+          {items.length > 0 && (
+            <div className="recipe-search">
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search recipes…"
+                aria-label="Search recipes"
+              />
+            </div>
+          )}
           {items.length === 0 && (
             <div className="card empty-card">
               <p>
@@ -170,13 +208,18 @@ export default function Recipes() {
               </p>
             </div>
           )}
-          {items.map((recipe) => (
+          {items.length > 0 && filtered.length === 0 && (
+            <div className="card empty-card">
+              <p>No recipes match “{query.trim()}”.</p>
+            </div>
+          )}
+          {filtered.map((recipe) => (
             <button
               type="button"
               key={recipe.id}
-              className={`recipe-index ${selectedId === recipe.id ? 'active' : ''}`}
+              className={`recipe-index ${selected?.id === recipe.id ? 'active' : ''}`}
               onClick={() => setSelectedId(recipe.id)}
-              aria-pressed={selectedId === recipe.id}
+              aria-pressed={selected?.id === recipe.id}
             >
               {recipe.image_url ? (
                 <img className="recipe-thumb" src={recipe.image_url} alt="" loading="lazy" />
@@ -184,7 +227,15 @@ export default function Recipes() {
                 <span className="recipe-thumb placeholder">No photo</span>
               )}
               <span className="recipe-index-copy">
-                <span className="recipe-index-name">{recipe.name}</span>
+                <span className="recipe-index-name">
+                  {recipe.name}
+                  {recipe.favorite && (
+                    <span className="recipe-fav-mark" aria-label="Favorite">
+                      {' '}
+                      ★
+                    </span>
+                  )}
+                </span>
                 <span className="recipe-index-site">{recipe.site_name || 'Recipe'}</span>
                 <span className="recipe-index-macros">
                   {macroSummary(recipe) || 'Macros not listed'}
@@ -207,6 +258,16 @@ export default function Recipes() {
                   <h2 className="recipe-page-title">{selected.name}</h2>
                 </div>
                 <div className="row tight">
+                  <button
+                    type="button"
+                    className={`btn ghost small recipe-favorite-btn ${selected.favorite ? 'on' : ''}`}
+                    onClick={() => toggleFavorite(selected)}
+                    aria-pressed={!!selected.favorite}
+                    disabled={favoriteBusy}
+                    title={selected.favorite ? 'Remove from favorites' : 'Add to favorites'}
+                  >
+                    {selected.favorite ? '★ Favorite' : '☆ Favorite'}
+                  </button>
                   <a
                     className="btn ghost small"
                     href={selected.source_url}

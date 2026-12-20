@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api, timeZoneName } from '../api.js';
 import Loading from '../Loading.jsx';
 import GoogleSettingsCard from '../GoogleSettingsCard.jsx';
@@ -24,6 +24,27 @@ const UPDATE_NOTES = {
 };
 const UPDATE_ERROR = { kind: 'error', text: 'Could not finish the update check. Try again.' };
 
+function countText(counts) {
+  return [
+    `${counts.habitTicks} habit ${counts.habitTicks === 1 ? 'tick' : 'ticks'}`,
+    `${counts.planItems} planned ${counts.planItems === 1 ? 'task' : 'tasks'}`,
+    `${counts.days} ${counts.days === 1 ? 'day' : 'days'} with a rating or note`,
+    `${counts.todos} ${counts.todos === 1 ? 'to-do' : 'to-dos'}`,
+    `${counts.recipes} ${counts.recipes === 1 ? 'recipe' : 'recipes'}`,
+  ].join(', ');
+}
+
+function backupDateLabel(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString(undefined, {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
 export default function Settings() {
   const [settings, setSettings] = useState(null);
   const [token, setToken] = useState('');
@@ -36,11 +57,33 @@ export default function Settings() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
+  const [photoFolderSaving, setPhotoFolderSaving] = useState(false);
+  const [photoMessage, setPhotoMessage] = useState('');
+  const [photoError, setPhotoError] = useState('');
+  const [reminderEnabled, setReminderEnabled] = useState(true);
+  const [reminderTime, setReminderTime] = useState('20:00');
+  const [reminderSaving, setReminderSaving] = useState(false);
+
+  const [restoreFile, setRestoreFile] = useState(null);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreMessage, setRestoreMessage] = useState('');
+  const [restoreError, setRestoreError] = useState('');
+  const backupInputRef = useRef(null);
+  const canChooseFolder = Boolean(
+    window.lifeOS && typeof window.lifeOS.choosePhotoFolder === 'function'
+  );
+
+  function applySettings(result) {
+    setSettings(result);
+    setPageTitle(result.notion_page_title || 'Workout Weight');
+    setReminderEnabled(result.photo_reminder_enabled !== false);
+    setReminderTime(result.photo_reminder_time || '20:00');
+  }
+
   async function loadSettings() {
     try {
       const result = await api.get('/settings');
-      setSettings(result);
-      setPageTitle(result.notion_page_title || 'Workout Weight');
+      applySettings(result);
       setError('');
     } catch (err) {
       setError(err.message);
@@ -74,7 +117,7 @@ export default function Settings() {
       const body = { notion_page_title: pageTitle };
       if (token.trim()) body.notion_token = token.trim();
       const result = await api.put('/settings', body);
-      setSettings(result);
+      applySettings(result);
       setToken('');
       setMessage('Saved.');
       setSaving(false);
@@ -107,6 +150,114 @@ export default function Settings() {
     }
   }
 
+  async function choosePhotoFolder() {
+    if (!canChooseFolder || photoFolderSaving) return;
+    setPhotoMessage('');
+    setPhotoError('');
+    try {
+      const result = await window.lifeOS.choosePhotoFolder(settings.photo_folder);
+      if (!result || result.canceled || !result.path) return;
+      setPhotoFolderSaving(true);
+      const updated = await api.put('/settings', { photo_folder: result.path });
+      applySettings(updated);
+      setPhotoMessage('Photo folder saved.');
+    } catch (err) {
+      setPhotoError(err.message);
+    } finally {
+      setPhotoFolderSaving(false);
+    }
+  }
+
+  async function resetPhotoFolder() {
+    if (photoFolderSaving) return;
+    setPhotoFolderSaving(true);
+    setPhotoMessage('');
+    setPhotoError('');
+    try {
+      const updated = await api.put('/settings', { photo_folder: '' });
+      applySettings(updated);
+      setPhotoMessage('Photo folder set to the default.');
+    } catch (err) {
+      setPhotoError(err.message);
+    } finally {
+      setPhotoFolderSaving(false);
+    }
+  }
+
+  async function saveReminder(e) {
+    e.preventDefault();
+    if (reminderSaving) return;
+    setReminderSaving(true);
+    setPhotoMessage('');
+    setPhotoError('');
+    try {
+      const updated = await api.put('/settings', {
+        photo_reminder_enabled: reminderEnabled,
+        photo_reminder_time: reminderTime,
+      });
+      applySettings(updated);
+      setPhotoMessage('Photo reminder saved.');
+    } catch (err) {
+      setPhotoError(err.message);
+    } finally {
+      setReminderSaving(false);
+    }
+  }
+
+  function resetRestore() {
+    setRestoreFile(null);
+    setRestoreError('');
+    if (backupInputRef.current) backupInputRef.current.value = '';
+  }
+
+  async function onBackupFile(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    setRestoreMessage('');
+    setRestoreError('');
+    setRestoreFile(null);
+    if (file.size > 10 * 1024 * 1024) {
+      setRestoreError('That file is too large to be a Life OS backup.');
+      return;
+    }
+    let backup;
+    try {
+      backup = JSON.parse(await file.text());
+    } catch {
+      setRestoreError('That file is not valid JSON. Pick a Life OS backup file.');
+      return;
+    }
+    setRestoreBusy(true);
+    try {
+      const preview = await api.post('/restore/preview', { backup });
+      setRestoreFile({ ...preview, fileName: file.name, backup });
+    } catch (err) {
+      setRestoreError(err.message);
+    } finally {
+      setRestoreBusy(false);
+    }
+  }
+
+  async function confirmRestore() {
+    if (!restoreFile || restoreBusy) return;
+    setRestoreBusy(true);
+    setRestoreError('');
+    setRestoreMessage('');
+    try {
+      const result = await api.post('/restore', { backup: restoreFile.backup });
+      setRestoreFile(null);
+      setRestoreMessage(
+        `Backup restored. ${countText(result.counts)}. A safety copy is in the backups folder.`
+      );
+      await loadSettings();
+    } catch (err) {
+      setRestoreError(err.message);
+    } finally {
+      setRestoreBusy(false);
+    }
+  }
+
   async function disconnect() {
     if (!window.confirm('Disconnect Notion? Life OS removes the saved token.')) return;
     setSaving(true);
@@ -115,7 +266,7 @@ export default function Settings() {
     setStatus(null);
     try {
       const result = await api.put('/settings', { notion_token: '' });
-      setSettings(result);
+      applySettings(result);
       setToken('');
       setMessage('Notion disconnected.');
     } catch (err) {
@@ -277,7 +428,7 @@ export default function Settings() {
       <GoogleSettingsCard />
 
       <section className="card">
-        <h2>Daily Photo folder</h2>
+        <h2>Daily Photo</h2>
         <p className="muted">
           The Daily Photo row ticks itself when an image file in this folder has that creation
           date. The reminder card on the Dashboard hides on days with a photo.
@@ -294,6 +445,81 @@ export default function Settings() {
           Life OS looks in the folder and its subfolders for JPG, PNG, HEIC, HEIF, WebP, GIF,
           TIFF, BMP, AVIF and DNG files.
         </p>
+        {canChooseFolder && (
+          <div className="row wrap">
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={choosePhotoFolder}
+              disabled={photoFolderSaving}
+            >
+              {photoFolderSaving ? 'Saving…' : 'Choose folder…'}
+            </button>
+            {settings.photo_folder_custom && (
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={resetPhotoFolder}
+                disabled={photoFolderSaving}
+              >
+                Use default folder
+              </button>
+            )}
+          </div>
+        )}
+        {!canChooseFolder && (
+          <p className="hint">Open Life OS on your Mac to choose a folder.</p>
+        )}
+        <form className="stack-form reminder-form" onSubmit={saveReminder}>
+          <h3 className="sub">Photo reminder</h3>
+          <label className="check reminder-check">
+            <input
+              type="checkbox"
+              checked={reminderEnabled}
+              onChange={(e) => {
+                setReminderEnabled(e.target.checked);
+                setPhotoMessage('');
+              }}
+            />
+            <span>Send a Mac notification when today has no photo</span>
+          </label>
+          <label className="field narrow-field">
+            <span>Reminder time</span>
+            <input
+              type="time"
+              value={reminderTime}
+              onChange={(e) => {
+                setReminderTime(e.target.value);
+                setPhotoMessage('');
+              }}
+              required
+              disabled={!reminderEnabled}
+            />
+          </label>
+          <div className="row wrap">
+            <button
+              className="btn primary"
+              type="submit"
+              disabled={reminderSaving || !reminderTime}
+            >
+              {reminderSaving ? 'Saving…' : 'Save reminder'}
+            </button>
+            {photoMessage && (
+              <span className="ok" role="status">
+                {photoMessage}
+              </span>
+            )}
+          </div>
+        </form>
+        <p className="hint">
+          The app must be open or in the menu bar at this time. Allow Life OS in System Settings →
+          Notifications if macOS asks.
+        </p>
+        {photoError && (
+          <div className="alert" role="alert">
+            {photoError}
+          </div>
+        )}
       </section>
 
       <section className="card">
@@ -305,7 +531,7 @@ export default function Settings() {
           notes, and saved recipes. Your Notion token and Google connection details are not
           included.
         </p>
-        <div className="row">
+        <div className="row wrap">
           <a
             className="btn primary"
             href={`/api/export?tz=${encodeURIComponent(timeZoneName())}`}
@@ -313,7 +539,68 @@ export default function Settings() {
           >
             Download backup
           </a>
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={() => backupInputRef.current?.click()}
+            disabled={restoreBusy}
+          >
+            {restoreBusy && !restoreFile ? 'Checking…' : 'Restore backup…'}
+          </button>
+          <input
+            ref={backupInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={onBackupFile}
+            hidden
+          />
         </div>
+        <p className="hint">
+          Restore reads a backup file, shows what it will replace, and saves a safety copy before
+          changing anything. Notion and Google connections stay as they are.
+        </p>
+        {restoreError && (
+          <div className="alert" role="alert">
+            {restoreError}
+          </div>
+        )}
+        {restoreMessage && (
+          <div className="alert success" role="status">
+            {restoreMessage}
+          </div>
+        )}
+        {restoreFile && (
+          <div className="restore-preview">
+            <h3 className="sub">Restore this backup?</h3>
+            <p className="muted small">
+              {restoreFile.fileName}
+              {restoreFile.exported_at ? ` · from ${backupDateLabel(restoreFile.exported_at)}` : ''}
+            </p>
+            <p>This backup has {countText(restoreFile.counts)}.</p>
+            <p className="muted small">
+              Your current data has {countText(restoreFile.current)}. Restoring replaces these with
+              the backup.
+            </p>
+            <div className="row wrap">
+              <button
+                type="button"
+                className="btn primary"
+                onClick={confirmRestore}
+                disabled={restoreBusy}
+              >
+                {restoreBusy ? 'Restoring…' : 'Restore this backup'}
+              </button>
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={resetRestore}
+                disabled={restoreBusy}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="card">

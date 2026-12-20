@@ -69,6 +69,21 @@ export function clearTokens({ reconnect = false } = {}) {
   else deleteSetting('google_needs_reconnect');
 }
 
+export function googleSelectedDays() {
+  return Number(getSetting('google_days')) === 14 ? 14 : 7;
+}
+
+export function selectedCalendarIds() {
+  try {
+    const raw = JSON.parse(getSetting('google_calendar_ids') || '[]');
+    if (Array.isArray(raw)) {
+      const ids = [...new Set(raw.map((id) => String(id || '').trim()).filter(Boolean))];
+      if (ids.length > 0) return ids.slice(0, 50);
+    }
+  } catch {}
+  return ['primary'];
+}
+
 export function googleStatus() {
   const { clientId, clientSecret } = googleCredentials();
   const tokens = loadTokens();
@@ -78,6 +93,8 @@ export function googleStatus() {
     needs_reconnect: getSetting('google_needs_reconnect') === '1',
     client_id: clientId,
     client_secret_saved: Boolean(clientSecret),
+    days: googleSelectedDays(),
+    calendar_ids: selectedCalendarIds(),
   };
 }
 
@@ -94,6 +111,7 @@ export function saveCredentials({ clientId, clientSecret } = {}) {
     // A new app uses a new connection. Drop the old tokens and sign-in links.
     pending.clear();
     clearTokens();
+    deleteSetting('google_calendar_ids');
   }
   return googleStatus();
 }
@@ -282,10 +300,10 @@ function calendarErrorMessage(status, data) {
   return 'Google Calendar refused the request. Try again.';
 }
 
-async function calendarRequest(token, params) {
+async function googleGetJson(token, url) {
   let res;
   try {
-    res = await fetch(`${calendarBase()}/calendars/primary/events?${params.toString()}`, {
+    res = await fetch(url, {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(20000),
     });
@@ -300,6 +318,66 @@ async function calendarRequest(token, params) {
     throw new GoogleError(calendarErrorMessage(res.status, data), { status: res.status });
   }
   return data || {};
+}
+
+function calendarEventsRequest(token, calendarId, params) {
+  const id = encodeURIComponent(calendarId || 'primary');
+  return googleGetJson(token, `${calendarBase()}/calendars/${id}/events?${params.toString()}`);
+}
+
+// List the calendars the connected Google account can show, and the saved choices.
+export async function listCalendars() {
+  const status = googleStatus();
+  if (!status.configured || !status.connected) {
+    throw new GoogleError('Connect Google Calendar in Settings first.');
+  }
+  let token = await freshAccessToken(false);
+  const pageUrl = (pageToken) => {
+    const params = new URLSearchParams({ maxResults: '250' });
+    if (pageToken) params.set('pageToken', pageToken);
+    return `${calendarBase()}/users/me/calendarList?${params.toString()}`;
+  };
+  const items = [];
+  let pageToken = '';
+  try {
+    for (let round = 0; round < 5; round++) {
+      let data;
+      try {
+        data = await googleGetJson(token, pageUrl(pageToken));
+      } catch (err) {
+        if (err instanceof GoogleError && err.status === 401) {
+          token = await freshAccessToken(true);
+          data = await googleGetJson(token, pageUrl(pageToken));
+        } else {
+          throw err;
+        }
+      }
+      if (Array.isArray(data.items)) items.push(...data.items);
+      if (!data.nextPageToken) break;
+      pageToken = data.nextPageToken;
+    }
+  } catch (err) {
+    if (err instanceof GoogleError) throw err;
+    throw new GoogleError(
+      'Could not read your Google calendars right now. Try again in a moment.'
+    );
+  }
+  const calendars = items
+    .filter((item) => item && !item.deleted && item.id)
+    .map((item) => ({
+      id: String(item.id),
+      name: String(item.summaryOverride || item.summary || item.id).trim() || String(item.id),
+      primary: Boolean(item.primary),
+    }))
+    .sort((a, b) => {
+      if (a.primary !== b.primary) return a.primary ? -1 : 1;
+      return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    });
+  const stored = selectedCalendarIds();
+  const valid = stored.filter((id) => calendars.some((calendar) => calendar.id === id));
+  const primary = calendars.find((calendar) => calendar.primary)?.id;
+  const selected = valid.length > 0 ? valid : [primary || calendars[0]?.id].filter(Boolean);
+  return { calendars, selected, days: googleSelectedDays() };
 }
 
 function safeLink(value) {
@@ -341,6 +419,7 @@ function zonedMidnight(dateStr, timeZone) {
 }
 
 export async function eventsPreview({ days = 7, today: todayParam = '', timeZone: tzParam = '' } = {}) {
+  const span = Number(days) === 14 ? 14 : 7;
   const status = googleStatus();
   const state = { configured: status.configured, connected: status.connected };
   if (!status.configured || !status.connected) {
@@ -358,9 +437,9 @@ export async function eventsPreview({ days = 7, today: todayParam = '', timeZone
   const requested = String(todayParam || '');
   const todayStr = isValidDate(requested) ? requested : zoneDateStr(new Date(), timeZone);
   const dayList = [];
-  for (let i = 0; i < days; i++) dayList.push(shiftDate(todayStr, i));
+  for (let i = 0; i < span; i++) dayList.push(shiftDate(todayStr, i));
   const start = zonedMidnight(todayStr, timeZone);
-  const end = zonedMidnight(shiftDate(todayStr, days), timeZone);
+  const end = zonedMidnight(shiftDate(todayStr, span), timeZone);
   const params = new URLSearchParams({
     timeMin: start.toISOString(),
     timeMax: end.toISOString(),
@@ -392,26 +471,65 @@ export async function eventsPreview({ days = 7, today: todayParam = '', timeZone
     };
   };
 
-  let data;
+  let batches;
   try {
+    const ids = selectedCalendarIds();
     let token = await freshAccessToken(false);
-    try {
-      data = await calendarRequest(token, params);
-    } catch (err) {
+    const fetchAll = async (accessToken) =>
+      Promise.allSettled(ids.map((id) => calendarEventsRequest(accessToken, id, params)));
+    let outcomes = await fetchAll(token);
+    if (
+      outcomes.some(
+        (outcome) =>
+          outcome.status === 'rejected' &&
+          outcome.reason instanceof GoogleError &&
+          outcome.reason.status === 401
+      )
+    ) {
       // An access token can end early. Get a new one once, then retry.
-      if (err instanceof GoogleError && err.status === 401) {
-        token = await freshAccessToken(true);
-        data = await calendarRequest(token, params);
+      token = await freshAccessToken(true);
+      outcomes = await fetchAll(token);
+    }
+    const done = outcomes
+      .filter((outcome) => outcome.status === 'fulfilled')
+      .map((outcome) => outcome.value);
+    const failed = outcomes
+      .filter((outcome) => outcome.status === 'rejected')
+      .map((outcome) => outcome.reason);
+    // A calendar removed from Google should not hide the other chosen calendars.
+    if (done.length === 0 && failed.length > 0) {
+      const allMissing = outcomes.every(
+        (outcome) =>
+          outcome.status === 'rejected' &&
+          outcome.reason instanceof GoogleError &&
+          [404, 410].includes(outcome.reason.status)
+      );
+      if (allMissing && !ids.includes('primary')) {
+        // All chosen calendars are gone. Use the main calendar, as Settings does.
+        batches = [await calendarEventsRequest(token, 'primary', params)];
+        setSetting('google_calendar_ids', JSON.stringify(['primary']));
       } else {
-        throw err;
+        throw failed[0];
       }
+    } else {
+      batches = done;
     }
   } catch (err) {
     return failure(err);
   }
 
   const dayMap = new Map(dayList.map((date) => [date, []]));
-  const items = Array.isArray(data.items) ? data.items : [];
+  const items = [];
+  const seenEvents = new Set();
+  for (const data of batches) {
+    for (const item of Array.isArray(data.items) ? data.items : []) {
+      if (!item || item.status === 'cancelled') continue;
+      const key = `${item.id || ''}|${item.start?.date || item.start?.dateTime || ''}`;
+      if (seenEvents.has(key)) continue;
+      seenEvents.add(key);
+      items.push(item);
+    }
+  }
   for (const item of items) {
     if (!item || item.status === 'cancelled') continue;
     const base = {
@@ -428,7 +546,7 @@ export async function eventsPreview({ days = 7, today: todayParam = '', timeZone
       const afterLast = shiftDate(dayList[dayList.length - 1], 1);
       let cursor = startDay > firstDay ? startDay : firstDay;
       const stop = endDay < afterLast ? endDay : afterLast;
-      for (let guard = 0; cursor < stop && guard < days; guard++) {
+      for (let guard = 0; cursor < stop && guard < span; guard++) {
         if (dayMap.has(cursor)) {
           dayMap.get(cursor).push({
             ...base,

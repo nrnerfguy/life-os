@@ -99,8 +99,8 @@ export default function CalendarCard({ goTo }) {
             </div>
           )}
           <p className="empty">
-            Connect Google Calendar in Settings to see the next 7 days of events here. Life OS
-            only reads your calendar. It never changes your events.
+            Connect Google Calendar in Settings to see your next events here. Life OS only reads
+            your calendar. It never changes your events.
           </p>
           <div>
             <button className="btn soft" onClick={() => goTo('settings')}>
@@ -130,7 +130,10 @@ export default function CalendarCard({ goTo }) {
               {calError}
             </div>
           )}
-          <ol className="cal-week" aria-label="Events for the next 7 days">
+          <ol
+            className="cal-week"
+            aria-label={`Events for the next ${calendar.days.length} days`}
+          >
             {calendar.days.map((day) => {
               const info = calendarDay(day.date, calendar.today);
               return (

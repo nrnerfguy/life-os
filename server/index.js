@@ -19,7 +19,15 @@ import {
   validTimeZone,
   zoneDateStr,
   zoneHour,
+  zoneMinutes,
 } from './clock.js';
+import {
+  BackupError,
+  buildExportData,
+  previewBackup,
+  restoreBackup,
+  writeDailyBackup,
+} from './backups.js';
 import { scanPhotos, photoFolder } from './photos.js';
 import * as notion from './notion.js';
 import * as google from './google.js';
@@ -48,7 +56,7 @@ if (parentPid > 0) {
 }
 
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '10mb' }));
 
 const badDate = (res) => res.status(400).json({ error: 'Bad date.' });
 
@@ -71,53 +79,26 @@ function withClock(data, req) {
   };
 }
 
+// ---------- shared settings helpers ----------
+
+const DEFAULT_PHOTO_REMINDER_TIME = '20:00';
+const REMINDER_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function storedPhotoFolder() {
+  return String(getSetting('photo_folder') || '').trim();
+}
+
+// The Mac folder for Daily Photo. An environment override wins for previews.
+function currentPhotoFolder() {
+  return process.env.LIFE_PHOTO_DIR || storedPhotoFolder() || photoFolder();
+}
+
+function reminderTimeSetting() {
+  const value = String(getSetting('photo_reminder_time') || '');
+  return REMINDER_TIME_RE.test(value) ? value : DEFAULT_PHOTO_REMINDER_TIME;
+}
+
 // ---------- backups ----------
-
-// The Notion token, Google credentials and Google tokens never go into a backup file.
-function exportableSettings() {
-  return db
-    .prepare('SELECT key, value FROM settings ORDER BY key')
-    .all()
-    .filter((row) => !String(row.key).startsWith('notion_') && !String(row.key).startsWith('google_'));
-}
-
-function buildExportData() {
-  return {
-    exported_at: new Date().toISOString(),
-    version: 4,
-    habit_ticks: db.prepare('SELECT habit, date FROM track_ticks ORDER BY date, habit').all(),
-    day_plans: db.prepare('SELECT date, slot, title, done FROM day_plans ORDER BY date, slot').all(),
-    days: db.prepare('SELECT date, rating, note FROM days ORDER BY date').all(),
-    todos: db.prepare('SELECT id, text, done, created_at, done_at FROM todos ORDER BY id').all(),
-    recipes: db
-      .prepare(
-        `SELECT id, name, source_url, site_name, servings, ingredients_json, steps_json, nutrition_json, created_at
-         FROM recipe_book ORDER BY id`
-      )
-      .all(),
-    settings: exportableSettings(),
-  };
-}
-
-function writeDailyBackup() {
-  try {
-    const dir = path.join(dataDir, 'backups');
-    fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `life-os-${zoneDateStr(new Date(), validTimeZone(''))}.json`);
-    if (!fs.existsSync(file)) {
-      fs.writeFileSync(file, JSON.stringify(buildExportData(), null, 2));
-    }
-    const files = fs
-      .readdirSync(dir)
-      .filter((name) => /^life-os-\d{4}-\d{2}-\d{2}\.json$/.test(name))
-      .sort();
-    while (files.length > 30) {
-      fs.unlinkSync(path.join(dir, files.shift()));
-    }
-  } catch (err) {
-    console.error('Daily backup failed:', err.message);
-  }
-}
 
 writeDailyBackup();
 setInterval(writeDailyBackup, 60 * 60 * 1000).unref();
@@ -184,7 +165,7 @@ function metaFor(date) {
 function daySummary(date, options = {}) {
   const { ticks, plansBySlot, timeZone = '' } = options;
   const todayStr = options.today || zoneDateStr(new Date(), validTimeZone(timeZone));
-  const photoScan = options.photoScan || scanPhotos(photoFolder(), timeZone);
+  const photoScan = options.photoScan || scanPhotos(currentPhotoFolder(), timeZone);
   const tickSet = ticks || ticksForRange(date, date).get(date) || new Set();
   const planMap = plansBySlot || plansForRange(date, date).get(date) || new Map();
   const future = date > todayStr;
@@ -233,6 +214,7 @@ app.get('/api/day', (req, res) => {
     ...daySummary(date, { today: clock.today, timeZone: clock.timeZone }),
     today: clock.today,
     hour: zoneHour(clock.now, clock.timeZone),
+    carry: date === clock.today ? carryPreview(clock.today) : null,
   });
 });
 
@@ -240,9 +222,34 @@ app.get('/api/day', (req, res) => {
 
 function todoList() {
   return db
-    .prepare('SELECT id, text, done FROM todos ORDER BY id')
+    .prepare('SELECT id, text, done, due_date FROM todos ORDER BY id')
     .all()
-    .map((row) => ({ id: row.id, text: row.text, done: !!row.done }));
+    .map((row) => ({
+      id: row.id,
+      text: row.text,
+      done: !!row.done,
+      due_date: row.due_date || '',
+    }));
+}
+
+function todoBodies(req) {
+  return { todos: todoList(), today: requestClock(req).today };
+}
+
+function checkedTodoText(req) {
+  const text = String(req.body?.text ?? '').trim();
+  if (!text) return { error: 'Write a task first.' };
+  if (text.length > 300) {
+    return { error: 'Keep a task to 300 characters or less.' };
+  }
+  return { text };
+}
+
+function checkedTodoDueDate(req) {
+  const raw = String(req.body?.due_date ?? '').trim();
+  if (!raw) return { due_date: '' };
+  if (!isValidDate(raw)) return { error: 'Pick a real date for the due date.' };
+  return { due_date: raw };
 }
 
 function parseTodoId(raw) {
@@ -251,17 +258,35 @@ function parseTodoId(raw) {
 }
 
 app.get('/api/todos', (req, res) => {
-  res.json({ todos: todoList() });
+  res.json(todoBodies(req));
 });
 
 app.post('/api/todos', (req, res) => {
-  const text = String(req.body?.text ?? '').trim();
-  if (!text) return res.status(400).json({ error: 'Write a task first.' });
-  if (text.length > 300) {
-    return res.status(400).json({ error: 'Keep a task to 300 characters or less.' });
-  }
-  db.prepare('INSERT INTO todos (text, done) VALUES (?, 0)').run(text);
-  res.json({ todos: todoList() });
+  const checked = checkedTodoText(req);
+  if (checked.error) return res.status(400).json({ error: checked.error });
+  const due = checkedTodoDueDate(req);
+  if (due.error) return res.status(400).json({ error: due.error });
+  db.prepare('INSERT INTO todos (text, done, due_date) VALUES (?, 0, ?)').run(
+    checked.text,
+    due.due_date
+  );
+  res.json(todoBodies(req));
+});
+
+app.put('/api/todos/:id', (req, res) => {
+  const id = parseTodoId(req.params.id);
+  const row = id ? db.prepare('SELECT id FROM todos WHERE id = ?').get(id) : null;
+  if (!row) return res.status(404).json({ error: 'Task not found.' });
+  const checked = checkedTodoText(req);
+  if (checked.error) return res.status(400).json({ error: checked.error });
+  const due = checkedTodoDueDate(req);
+  if (due.error) return res.status(400).json({ error: due.error });
+  db.prepare('UPDATE todos SET text = ?, due_date = ? WHERE id = ?').run(
+    checked.text,
+    due.due_date,
+    id
+  );
+  res.json(todoBodies(req));
 });
 
 app.post('/api/todos/:id/toggle', (req, res) => {
@@ -274,7 +299,7 @@ app.post('/api/todos/:id/toggle', (req, res) => {
     next ? new Date().toISOString() : null,
     id
   );
-  res.json({ todos: todoList() });
+  res.json(todoBodies(req));
 });
 
 app.delete('/api/todos/:id', (req, res) => {
@@ -282,7 +307,7 @@ app.delete('/api/todos/:id', (req, res) => {
   const row = id ? db.prepare('SELECT id FROM todos WHERE id = ?').get(id) : null;
   if (!row) return res.status(404).json({ error: 'Task not found.' });
   db.prepare('DELETE FROM todos WHERE id = ?').run(id);
-  res.json({ todos: todoList() });
+  res.json(todoBodies(req));
 });
 
 // ---------- tracker grid ----------
@@ -297,7 +322,7 @@ app.get('/api/tracker', (req, res) => {
   const first = `${month}-01`;
   const last = `${month}-${String(dayCount).padStart(2, '0')}`;
 
-  const photoScan = scanPhotos(photoFolder(), clock.timeZone);
+  const photoScan = scanPhotos(currentPhotoFolder(), clock.timeZone);
   const tickMap = ticksForRange(first, last);
   const planMap = plansForRange(first, last);
   const metaMap = {};
@@ -385,14 +410,7 @@ app.post('/api/tracker/toggle', (req, res) => {
   res.json({ ok: true, done: true });
 });
 
-app.put('/api/plans', (req, res) => {
-  const date = String(req.body?.date || '');
-  if (!isValidDate(date)) return badDate(res);
-  const clock = requestClock(req);
-  if (date > clock.today) return res.status(400).json({ error: 'You cannot plan a future day.' });
-  const raw = Array.isArray(req.body?.items) ? req.body.items : [];
-  const items = [0, 1, 2].map((index) => String(raw[index] ?? '').trim().slice(0, 300));
-
+function savePlanItems(date, items) {
   const existing = new Map(
     db
       .prepare('SELECT * FROM day_plans WHERE date = ?')
@@ -421,7 +439,69 @@ app.put('/api/plans', (req, res) => {
       );
     }
   }
+}
+
+// Unfinished tasks from the latest earlier day that has any. They fill empty
+// slots on today's plan and keep the earlier day as it was.
+function carryPreview(today) {
+  const sourceRow = db
+    .prepare(
+      "SELECT date FROM day_plans WHERE date < ? AND title <> '' AND done = 0 ORDER BY date DESC LIMIT 1"
+    )
+    .get(today);
+  if (!sourceRow) return { fromDate: '', items: [], eligible: 0, openSlots: 0 };
+  const sourceItems = db
+    .prepare("SELECT title FROM day_plans WHERE date = ? AND title <> '' AND done = 0 ORDER BY slot")
+    .all(sourceRow.date)
+    .map((row) => row.title.trim())
+    .filter(Boolean);
+  const todayPlan = plansForRange(today, today).get(today) || new Map();
+  const titlesToday = new Set([...todayPlan.values()].map((item) => item.title.trim()));
+  const openSlots = [1, 2, 3].filter((slot) => !todayPlan.get(slot)?.title).length;
+  const pending = sourceItems.filter((title) => !titlesToday.has(title));
+  return {
+    fromDate: pending.length > 0 ? sourceRow.date : '',
+    items: pending.slice(0, openSlots),
+    eligible: pending.length,
+    openSlots,
+  };
+}
+
+app.put('/api/plans', (req, res) => {
+  const date = String(req.body?.date || '');
+  if (!isValidDate(date)) return badDate(res);
+  const clock = requestClock(req);
+  if (date > clock.today) return res.status(400).json({ error: 'You cannot plan a future day.' });
+  const raw = Array.isArray(req.body?.items) ? req.body.items : [];
+  const items = [0, 1, 2].map((index) => String(raw[index] ?? '').trim().slice(0, 300));
+  savePlanItems(date, items);
   res.json(daySummary(date, { today: clock.today, timeZone: clock.timeZone }));
+});
+
+app.post('/api/plans/carry', (req, res) => {
+  const clock = requestClock(req);
+  const today = clock.today;
+  const carry = carryPreview(today);
+  if (carry.eligible === 0) {
+    return res.status(400).json({ error: 'There are no unfinished tasks to move.' });
+  }
+  if (carry.openSlots === 0) {
+    return res.status(400).json({ error: "Today's plan is full. Clear one task first." });
+  }
+  const todayPlan = plansForRange(today, today).get(today) || new Map();
+  const items = [1, 2, 3].map((slot) => todayPlan.get(slot)?.title || '');
+  for (const title of carry.items) {
+    const index = items.findIndex((item) => !item);
+    if (index < 0) break;
+    items[index] = title;
+  }
+  savePlanItems(today, items);
+  res.json({
+    ...daySummary(today, { today, timeZone: clock.timeZone }),
+    today,
+    carry: carryPreview(today),
+    carried: { fromDate: carry.fromDate, titles: carry.items },
+  });
 });
 
 app.put('/api/day-meta', (req, res) => {
@@ -481,7 +561,7 @@ app.get('/api/habit-progress', (req, res) => {
   const clock = requestClock(req);
   const current = clock.today;
   const rangeStart = shiftDate(current, -(range - 1));
-  const photoScan = scanPhotos(photoFolder(), clock.timeZone);
+  const photoScan = scanPhotos(currentPhotoFolder(), clock.timeZone);
   const first = firstActivityDate(current, photoScan.dates);
   const start = first && first > rangeStart ? first : rangeStart;
   const windowDays = Math.round((Date.parse(current) - Date.parse(start)) / 86400000) + 1;
@@ -820,6 +900,47 @@ app.put('/api/notion/cells', (req, res) => {
   saveNotionCells(req, res, req.body?.entries);
 });
 
+// Remove one exercise value from a day row. Other cells stay as they are.
+app.post('/api/notion/cells/clear', async (req, res) => {
+  const date = String(req.body?.date || '');
+  const exercise = String(req.body?.exercise || '').trim();
+  if (!isValidDate(date)) return badDate(res);
+  if (!exercise) return res.status(400).json({ error: 'Pick an exercise to clear.' });
+  if (date > requestClock(req).today) {
+    return res.status(400).json({ error: 'You cannot change a workout for a future day.' });
+  }
+  const { token, pageTitle } = notionConfig();
+  if (!token) {
+    return res.status(400).json({ error: 'Notion is not connected. Add your Notion token in Settings.' });
+  }
+  try {
+    const live = await fetchLiveTable(token, pageTitle);
+    const { parsed } = live;
+    const columnIndex = notion.findColumnIndex(parsed, exercise);
+    if (columnIndex < 0) {
+      return res.status(400).json({ error: `“${exercise}” is not a column in the Notion table.` });
+    }
+    const row = parsed.rows.find((item) => item.date === date);
+    if (!row) return res.status(404).json({ error: 'Life OS could not find that day in Notion.' });
+    const cells = [];
+    for (let i = 0; i < parsed.headers.length; i++) {
+      cells.push(i === columnIndex ? [] : notion.richTextForRow(row.rawCells?.[i]));
+    }
+    await notion.updateTableRow(token, row.blockId, cells, pageTitle);
+    const fresh = await fetchLiveTable(token, pageTitle);
+    const data = notion.tableToClientData(fresh.parsed, pageTitle);
+    data.fetchedAt = new Date().toISOString();
+    saveNotionSnapshot(data);
+    res.json(
+      withClock({ configured: true, ok: true, stale: false, ...data, cleared: { date, exercise } }, req)
+    );
+  } catch (err) {
+    if (err instanceof notion.NotionError) return res.status(502).json({ error: err.message });
+    console.error('Notion clear failed:', err);
+    res.status(500).json({ error: 'Something went wrong while clearing that entry in Notion.' });
+  }
+});
+
 // ---------- recipes ----------
 
 function recipeToClient(row) {
@@ -846,6 +967,7 @@ function recipeToClient(row) {
     ingredients: Array.isArray(ingredients) ? ingredients : [],
     steps: Array.isArray(steps) ? steps : [],
     nutrition: nutrition && typeof nutrition === 'object' && !Array.isArray(nutrition) ? nutrition : {},
+    favorite: !!row.favorite,
   };
 }
 
@@ -916,6 +1038,14 @@ app.get('/api/recipes/:id', (req, res) => {
   res.json(recipeToClient(row));
 });
 
+app.put('/api/recipes/:id/favorite', (req, res) => {
+  const row = db.prepare('SELECT * FROM recipe_book WHERE id = ?').get(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: 'Recipe not found.' });
+  const favorite = req.body?.favorite ? 1 : 0;
+  db.prepare('UPDATE recipe_book SET favorite = ? WHERE id = ?').run(favorite, row.id);
+  res.json(recipeToClient({ ...row, favorite }));
+});
+
 app.delete('/api/recipes/:id', (req, res) => {
   const row = db.prepare('SELECT * FROM recipe_book WHERE id = ?').get(Number(req.params.id));
   if (!row) return res.status(404).json({ error: 'Recipe not found.' });
@@ -968,6 +1098,54 @@ function googleRedirectUri() {
 
 app.get('/api/google/status', (req, res) => {
   res.json(google.googleStatus());
+});
+
+app.get('/api/google/calendars', async (req, res) => {
+  try {
+    const result = await google.listCalendars();
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    if (err instanceof google.GoogleError) {
+      return res.json({
+        ok: false,
+        calendars: [],
+        selected: google.selectedCalendarIds(),
+        days: google.googleSelectedDays(),
+        error: err.message,
+      });
+    }
+    console.error('Google calendar list failed:', err);
+    res.json({
+      ok: false,
+      calendars: [],
+      selected: google.selectedCalendarIds(),
+      days: google.googleSelectedDays(),
+      error: 'Could not read your Google calendars right now. Try again.',
+    });
+  }
+});
+
+app.put('/api/google/calendars', (req, res) => {
+  const days = req.body?.days === undefined ? google.googleSelectedDays() : Number(req.body.days);
+  if (![7, 14].includes(days)) return res.status(400).json({ error: 'Pick 7 or 14 days.' });
+  let ids;
+  if (req.body?.calendar_ids === undefined) {
+    ids = google.selectedCalendarIds();
+  } else {
+    if (!Array.isArray(req.body.calendar_ids)) {
+      return res.status(400).json({ error: 'Pick at least one calendar.' });
+    }
+    ids = [
+      ...new Set(req.body.calendar_ids.map((id) => String(id || '').trim()).filter(Boolean)),
+    ];
+    if (ids.length === 0) return res.status(400).json({ error: 'Pick at least one calendar.' });
+    if (ids.length > 50 || ids.some((id) => id.length > 500)) {
+      return res.status(400).json({ error: 'Pick 50 calendars or fewer.' });
+    }
+  }
+  setSetting('google_days', String(days));
+  setSetting('google_calendar_ids', JSON.stringify(ids));
+  res.json({ ok: true, calendar_ids: ids, days });
 });
 
 app.put('/api/google/credentials', (req, res) => {
@@ -1023,7 +1201,7 @@ app.get('/api/google/callback', async (req, res) => {
     return sendPage(
       200,
       'Google Calendar is connected',
-      'Return to Life OS. Your Dashboard now shows the next 7 days of events.',
+      'Return to Life OS. Your Dashboard now shows your next calendar events.',
       true
     );
   } catch (err) {
@@ -1042,6 +1220,7 @@ app.get('/api/google/callback', async (req, res) => {
 
 app.post('/api/google/disconnect', (req, res) => {
   google.clearTokens();
+  deleteSetting('google_calendar_ids');
   res.json(google.googleStatus());
 });
 
@@ -1049,7 +1228,7 @@ app.get('/api/google/events', async (req, res) => {
   try {
     res.json(
       await google.eventsPreview({
-        days: 7,
+        days: google.googleSelectedDays(),
         today: req.query.today,
         timeZone: req.query.tz,
       })
@@ -1067,11 +1246,53 @@ app.get('/api/google/events', async (req, res) => {
   }
 });
 
+// ---------- Daily Photo reminder ----------
+
+function photoReminderStatus(clock) {
+  const enabled = getSetting('photo_reminder_enabled') !== '0';
+  const time = reminderTimeSetting();
+  const [hour, minute] = time.split(':').map(Number);
+  const nowMinutes = zoneMinutes(clock.now, clock.timeZone);
+  const alreadySent = getSetting('photo_reminder_last_sent') === clock.today;
+  const due = enabled && !alreadySent && nowMinutes >= hour * 60 + minute;
+  let photoDone = false;
+  if (due) {
+    // Only read the photo folder when a reminder could be sent.
+    const scan = scanPhotos(currentPhotoFolder(), clock.timeZone);
+    photoDone = (scan.dates[clock.today] || 0) > 0;
+  }
+  return {
+    enabled,
+    time,
+    today: clock.today,
+    photoDone,
+    shouldNotify: due && !photoDone,
+  };
+}
+
+app.get('/api/photo-reminder', (req, res) => {
+  const status = photoReminderStatus(requestClock(req));
+  res.json({
+    enabled: status.enabled,
+    time: status.time,
+    today: status.today,
+    shouldNotify: status.shouldNotify,
+  });
+});
+
+app.post('/api/photo-reminder/claim', (req, res) => {
+  const clock = requestClock(req);
+  const status = photoReminderStatus(clock);
+  if (!status.shouldNotify) return res.json({ notify: false });
+  setSetting('photo_reminder_last_sent', clock.today);
+  res.json({ notify: true, date: clock.today, time: status.time });
+});
+
 // ---------- settings ----------
 
 function settingsPayload() {
   const { token, pageTitle } = notionConfig();
-  const folder = photoFolder();
+  const folder = currentPhotoFolder();
   let folderExists = false;
   try {
     folderExists = fs.statSync(folder).isDirectory();
@@ -1081,6 +1302,9 @@ function settingsPayload() {
     notion_page_title: pageTitle,
     photo_folder: folder,
     photo_folder_exists: folderExists,
+    photo_folder_custom: Boolean(storedPhotoFolder()),
+    photo_reminder_enabled: getSetting('photo_reminder_enabled') !== '0',
+    photo_reminder_time: reminderTimeSetting(),
     time_zone_data: String(process.versions.tz || ''),
     time_zone_data_ok: tzDataIsCurrent(),
   };
@@ -1091,6 +1315,23 @@ app.get('/api/settings', (req, res) => {
 });
 
 app.put('/api/settings', (req, res) => {
+  const folderInput =
+    req.body?.photo_folder === undefined ? undefined : String(req.body.photo_folder || '').trim();
+  if (
+    folderInput !== undefined &&
+    folderInput &&
+    (!path.isAbsolute(folderInput) || folderInput.length > 1000 || folderInput.includes('\0'))
+  ) {
+    return res.status(400).json({ error: 'Choose a full folder path on this Mac.' });
+  }
+  const timeInput =
+    req.body?.photo_reminder_time === undefined
+      ? undefined
+      : String(req.body.photo_reminder_time || '').trim();
+  if (timeInput !== undefined && !REMINDER_TIME_RE.test(timeInput)) {
+    return res.status(400).json({ error: 'Pick a time for the photo reminder.' });
+  }
+
   let changed = false;
   if (req.body?.notion_token !== undefined) {
     const token = String(req.body.notion_token || '').trim();
@@ -1113,6 +1354,25 @@ app.put('/api/settings', (req, res) => {
       changed = true;
     }
   }
+  if (folderInput !== undefined) {
+    const prev = storedPhotoFolder();
+    if (folderInput !== prev) {
+      if (folderInput) setSetting('photo_folder', folderInput);
+      else deleteSetting('photo_folder');
+    }
+  }
+  if (req.body?.photo_reminder_enabled !== undefined) {
+    const next = req.body.photo_reminder_enabled ? '1' : '0';
+    if (next !== (getSetting('photo_reminder_enabled') || '1')) {
+      setSetting('photo_reminder_enabled', next);
+    }
+  }
+  if (timeInput !== undefined) {
+    if (timeInput !== reminderTimeSetting()) {
+      setSetting('photo_reminder_time', timeInput);
+      deleteSetting('photo_reminder_last_sent');
+    }
+  }
   if (changed) {
     // A different token or page needs a fresh lookup and must not show old cached rows.
     for (const key of NOTION_CACHE_KEYS) deleteSetting(key);
@@ -1125,6 +1385,31 @@ app.get('/api/export', (req, res) => {
   const filename = `life-os-backup-${requestClock(req).today}.json`;
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   res.json(buildExportData());
+});
+
+app.post('/api/restore/preview', (req, res) => {
+  try {
+    res.json(previewBackup(req.body?.backup));
+  } catch (err) {
+    if (err instanceof BackupError) {
+      return res.status(err.status || 400).json({ error: err.message });
+    }
+    console.error('Backup check failed:', err);
+    res.status(500).json({ error: 'Life OS could not check that backup file. Try again.' });
+  }
+});
+
+app.post('/api/restore', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.json(restoreBackup(req.body?.backup));
+  } catch (err) {
+    if (err instanceof BackupError) {
+      return res.status(err.status || 400).json({ error: err.message });
+    }
+    console.error('Restore failed:', err);
+    res.status(500).json({ error: 'Restore failed. Nothing changed. Try again.' });
+  }
 });
 
 // ---------- static frontend ----------
