@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFile, spawn } = require('node:child_process');
+const { execFile, execFileSync, spawn } = require('node:child_process');
 
 const NODE_DIRS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 const GIT_TIMEOUT = 15000;
@@ -85,10 +85,51 @@ function runStream(bin, args, cwd, env, timeout, onLine) {
   });
 }
 
+// Ask a Node binary whether it can run the Life OS server. Built-in SQLite
+// works without a flag from Node 22.13. Also read its version and time zone
+// data version, so the newest working Node can be picked.
+function probeNode(file) {
+  try {
+    const out = execFileSync(
+      file,
+      [
+        '-e',
+        "try{require('node:sqlite');const v=process.versions;process.stdout.write(v.node+' '+(v.tz||''))}catch{process.exit(1)}",
+      ],
+      { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim();
+    if (!out) return null;
+    const [version, tz] = out.split(' ');
+    return { file, version, tz: tz || '' };
+  } catch {
+    return null;
+  }
+}
+
+function compareVersions(a, b) {
+  const left = String(a || '').split('.').map(Number);
+  const right = String(b || '').split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    const x = left[i] || 0;
+    const y = right[i] || 0;
+    if (x !== y) return x - y;
+  }
+  return 0;
+}
+
+function tzRank(value) {
+  const match = /^(\d{4})([a-z]+)$/i.exec(String(value || '').trim());
+  if (!match) return -1;
+  let letters = 0;
+  for (const ch of match[2].toLowerCase()) letters = letters * 26 + (ch.charCodeAt(0) - 96);
+  return Number(match[1]) * 100000 + letters;
+}
+
 function findNode() {
   const home = os.homedir();
+  const override = process.env.LIFE_OS_NODE;
   const candidates = [
-    process.env.LIFE_OS_NODE,
+    override,
     '/opt/homebrew/bin/node',
     '/usr/local/bin/node',
     '/opt/homebrew/opt/node/bin/node',
@@ -100,7 +141,27 @@ function findNode() {
     const versions = fs.readdirSync(nvm).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
     for (const v of versions) candidates.push(path.join(nvm, v, 'bin', 'node'));
   } catch {}
-  return candidates.find((file) => file && fs.existsSync(file)) || null;
+  let best = null;
+  const seen = new Set();
+  for (const file of candidates) {
+    if (!file || !fs.existsSync(file)) continue;
+    let real = file;
+    try {
+      real = fs.realpathSync(file);
+    } catch {}
+    if (seen.has(real)) continue;
+    seen.add(real);
+    const info = probeNode(file);
+    if (!info) continue;
+    // An explicit LIFE_OS_NODE choice wins when it works.
+    if (file === override) return file;
+    // Otherwise pick the newest time zone data first, then the newest Node.
+    const tzDiff = best ? tzRank(info.tz) - tzRank(best.tz) : 1;
+    if (!best || tzDiff > 0 || (tzDiff === 0 && compareVersions(info.version, best.version) > 0)) {
+      best = info;
+    }
+  }
+  return best ? best.file : null;
 }
 
 function isRepo(dir) {

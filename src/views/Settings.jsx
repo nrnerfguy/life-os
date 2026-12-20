@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { api } from '../api.js';
+import { api, timeZoneName } from '../api.js';
 import Loading from '../Loading.jsx';
 import GoogleSettingsCard from '../GoogleSettingsCard.jsx';
 
@@ -152,6 +152,14 @@ export default function Settings() {
       </header>
 
       {error && <div className="alert">{error}</div>}
+      {settings.time_zone_data_ok === false && (
+        <div className="alert" role="alert">
+          The time zone data in Node.js is old
+          {settings.time_zone_data ? ` (${settings.time_zone_data})` : ''}. Dates and clock times
+          can be one hour off. Install the newest LTS version from nodejs.org, then close and open
+          Life OS.
+        </div>
+      )}
 
       <section className="card">
         <div className="card-head">
@@ -298,7 +306,11 @@ export default function Settings() {
           included.
         </p>
         <div className="row">
-          <a className="btn primary" href="/api/export" download>
+          <a
+            className="btn primary"
+            href={`/api/export?tz=${encodeURIComponent(timeZoneName())}`}
+            download
+          >
             Download backup
           </a>
         </div>

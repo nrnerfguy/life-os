@@ -14,14 +14,39 @@ export function validTimeZone(name) {
   }
 }
 
-// Calendar day (YYYY-MM-DD) for a moment, seen from the user's time zone.
-export function zoneDateStr(date, timeZone) {
+// Oldest Node.js time zone data with the current Canadian rules (Alberta stays
+// on UTC-6 after November 1, 2026). Node.js bundles this data in its ICU build.
+export const MIN_TZ_DATA = '2026e';
+
+function tzRank(value) {
+  const match = /^(\d{4})([a-z]+)$/i.exec(String(value || '').trim());
+  if (!match) return -1;
+  let letters = 0;
+  for (const ch of match[2].toLowerCase()) letters = letters * 26 + (ch.charCodeAt(0) - 96);
+  return Number(match[1]) * 100000 + letters;
+}
+
+// True when the bundled time zone data has the current rules for this year.
+export function tzDataIsCurrent(version = process.versions.tz) {
+  const have = tzRank(version);
+  const need = tzRank(MIN_TZ_DATA);
+  return have >= 0 && need >= 0 && have >= need;
+}
+
+// Date formatter that gives the calendar day (YYYY-MM-DD) in a time zone.
+// Make it once when formatting many dates, such as a folder of photos.
+export function zoneDateFormatter(timeZone) {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).format(date);
+  });
+}
+
+// Calendar day (YYYY-MM-DD) for a moment, seen from the user's time zone.
+export function zoneDateStr(date, timeZone) {
+  return zoneDateFormatter(timeZone).format(date);
 }
 
 // Hour of the day (0 to 23) for a moment, seen from the user's time zone.

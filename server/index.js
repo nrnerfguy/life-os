@@ -9,11 +9,17 @@ import {
   HABIT_MAP,
   GROUPS,
   TOTAL_HABITS,
-  localDateStr,
   isValidDate,
   shiftDate,
 } from './habits.js';
-import { msUntilNextDay, timeLabel, validTimeZone, zoneDateStr, zoneHour } from './clock.js';
+import {
+  msUntilNextDay,
+  timeLabel,
+  tzDataIsCurrent,
+  validTimeZone,
+  zoneDateStr,
+  zoneHour,
+} from './clock.js';
 import { scanPhotos, photoFolder } from './photos.js';
 import * as notion from './notion.js';
 import * as google from './google.js';
@@ -24,7 +30,8 @@ const here =
 const rootDir = path.join(here, '..');
 const distDir = process.env.DIST_DIR || path.join(rootDir, 'dist');
 const PORT = Number(process.env.PORT || 3145);
-const HOST = process.env.HOST || '0.0.0.0';
+// Keep the local server on this Mac. Set HOST when a preview needs another address.
+const HOST = process.env.HOST || '127.0.0.1';
 const IMAGES_DIR = path.join(dataDir, 'recipe-images');
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -96,7 +103,7 @@ function writeDailyBackup() {
   try {
     const dir = path.join(dataDir, 'backups');
     fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `life-os-${new Date().toISOString().slice(0, 10)}.json`);
+    const file = path.join(dir, `life-os-${zoneDateStr(new Date(), validTimeZone(''))}.json`);
     if (!fs.existsSync(file)) {
       fs.writeFileSync(file, JSON.stringify(buildExportData(), null, 2));
     }
@@ -174,10 +181,10 @@ function metaFor(date) {
   return { rating: row?.rating ?? null, note: row?.note || '' };
 }
 
-function daySummary(
-  date,
-  { photoScan = scanPhotos(), ticks, plansBySlot, today: todayStr = localDateStr(new Date()) } = {}
-) {
+function daySummary(date, options = {}) {
+  const { ticks, plansBySlot, timeZone = '' } = options;
+  const todayStr = options.today || zoneDateStr(new Date(), validTimeZone(timeZone));
+  const photoScan = options.photoScan || scanPhotos(photoFolder(), timeZone);
   const tickSet = ticks || ticksForRange(date, date).get(date) || new Set();
   const planMap = plansBySlot || plansForRange(date, date).get(date) || new Map();
   const future = date > todayStr;
@@ -223,7 +230,7 @@ app.get('/api/day', (req, res) => {
   const clock = requestClock(req);
   const date = requested || clock.today;
   res.json({
-    ...daySummary(date, { today: clock.today }),
+    ...daySummary(date, { today: clock.today, timeZone: clock.timeZone }),
     today: clock.today,
     hour: zoneHour(clock.now, clock.timeZone),
   });
@@ -281,7 +288,8 @@ app.delete('/api/todos/:id', (req, res) => {
 // ---------- tracker grid ----------
 
 app.get('/api/tracker', (req, res) => {
-  const current = requestClock(req).today;
+  const clock = requestClock(req);
+  const current = clock.today;
   let month = String(req.query.month || current.slice(0, 7));
   if (!MONTH_RE.test(month)) month = current.slice(0, 7);
   const [year, monthNum] = month.split('-').map(Number);
@@ -289,7 +297,7 @@ app.get('/api/tracker', (req, res) => {
   const first = `${month}-01`;
   const last = `${month}-${String(dayCount).padStart(2, '0')}`;
 
-  const photoScan = scanPhotos();
+  const photoScan = scanPhotos(photoFolder(), clock.timeZone);
   const tickMap = ticksForRange(first, last);
   const planMap = plansForRange(first, last);
   const metaMap = {};
@@ -413,7 +421,7 @@ app.put('/api/plans', (req, res) => {
       );
     }
   }
-  res.json(daySummary(date, { today: clock.today }));
+  res.json(daySummary(date, { today: clock.today, timeZone: clock.timeZone }));
 });
 
 app.put('/api/day-meta', (req, res) => {
@@ -470,9 +478,10 @@ function firstActivityDate(current, photoDates) {
 app.get('/api/habit-progress', (req, res) => {
   const requested = Number(req.query.days) || 30;
   const range = [7, 30, 90].includes(requested) ? requested : 30;
-  const current = requestClock(req).today;
+  const clock = requestClock(req);
+  const current = clock.today;
   const rangeStart = shiftDate(current, -(range - 1));
-  const photoScan = scanPhotos();
+  const photoScan = scanPhotos(photoFolder(), clock.timeZone);
   const first = firstActivityDate(current, photoScan.dates);
   const start = first && first > rangeStart ? first : rangeStart;
   const windowDays = Math.round((Date.parse(current) - Date.parse(start)) / 86400000) + 1;
@@ -703,6 +712,9 @@ async function saveNotionCells(req, res, rawEntries) {
   const date = String(req.body?.date || '');
   const place = String(req.body?.place || '').trim().slice(0, 100);
   if (!isValidDate(date)) return badDate(res);
+  if (date > requestClock(req).today) {
+    return res.status(400).json({ error: 'You cannot log a workout for a future day.' });
+  }
   const checked = parseLiftEntries(rawEntries);
   if (checked.error) return res.status(400).json({ error: checked.error });
   const { token, pageTitle } = notionConfig();
@@ -1069,6 +1081,8 @@ function settingsPayload() {
     notion_page_title: pageTitle,
     photo_folder: folder,
     photo_folder_exists: folderExists,
+    time_zone_data: String(process.versions.tz || ''),
+    time_zone_data_ok: tzDataIsCurrent(),
   };
 }
 
@@ -1108,7 +1122,7 @@ app.put('/api/settings', (req, res) => {
 });
 
 app.get('/api/export', (req, res) => {
-  const filename = `life-os-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const filename = `life-os-backup-${requestClock(req).today}.json`;
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   res.json(buildExportData());
 });
@@ -1126,6 +1140,12 @@ if (fs.existsSync(distDir)) {
 app.use('/api', (req, res) => {
   res.status(404).json({ error: 'Not found.' });
 });
+
+if (!tzDataIsCurrent()) {
+  console.warn(
+    `Node.js time zone data is old (${process.versions.tz || 'unknown'}). Use a newer Node.js for current time rules.`
+  );
+}
 
 app.listen(PORT, HOST, () => {
   console.log(`Life OS is running on http://localhost:${PORT}`);

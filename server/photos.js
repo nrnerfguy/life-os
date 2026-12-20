@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { localDateStr } from './habits.js';
+import { validTimeZone, zoneDateFormatter } from './clock.js';
 
 const IMAGE_EXT = new Set([
   '.jpg',
@@ -27,8 +27,10 @@ export function photoFolder() {
   return process.env.LIFE_PHOTO_DIR || path.join(os.homedir(), 'Documents', 'Life');
 }
 
-export function scanPhotos(folder = photoFolder()) {
+export function scanPhotos(folder = photoFolder(), timeZone = '') {
   const dates = {};
+  // Use the Mac's time zone, so a photo taken near midnight lands on its own day.
+  const dayFormat = zoneDateFormatter(validTimeZone(timeZone));
   let exists = false;
   try {
     exists = fs.statSync(folder).isDirectory();
@@ -68,7 +70,7 @@ export function scanPhotos(folder = photoFolder()) {
       // (Linux test machines cannot set creation dates on files).
       let ms = stat.mtimeMs;
       if (process.platform === 'darwin' && stat.birthtimeMs > 0) ms = stat.birthtimeMs;
-      const date = localDateStr(new Date(ms));
+      const date = dayFormat.format(new Date(ms));
       dates[date] = (dates[date] || 0) + 1;
     }
   };

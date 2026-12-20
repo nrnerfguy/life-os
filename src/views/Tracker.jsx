@@ -128,6 +128,7 @@ export default function Tracker() {
     // The first load sets the month; do not fetch that same month again.
     if (month && loadedKeyRef.current === key) return undefined;
     let live = true;
+    setLoadError('');
     const monthQuery = month ? `month=${encodeURIComponent(month)}&` : '';
     const tz = encodeURIComponent(timeZoneName());
     api
@@ -316,6 +317,7 @@ export default function Tracker() {
   function goMonth(delta) {
     const next = shiftMonth(month, delta);
     if (next > currentMonth) return;
+    setLoadError('');
     setMonth(next);
     setSelected(next === currentMonth ? today : null);
     setPlanEditor(null);
@@ -324,6 +326,7 @@ export default function Tracker() {
   }
 
   function goThisMonth() {
+    setLoadError('');
     setMonth(currentMonth);
     setSelected(today);
     setPlanEditor(null);
@@ -499,6 +502,14 @@ export default function Tracker() {
       </header>
 
       {error && <div className="alert">{error}</div>}
+      {loadError && (
+        <div className="alert" role="alert">
+          Could not reload the tracker. {loadError}{' '}
+          <button type="button" className="btn ghost small" onClick={() => setVersion((v) => v + 1)}>
+            Try again
+          </button>
+        </div>
+      )}
 
       <section className="card tracker-card">
         <div className="card-head">

@@ -438,7 +438,7 @@ async function openApp() {
 
     const nodeBin = findNode();
     if (!nodeBin) {
-      throw new Error('Life OS needs Node.js. Install the LTS version from nodejs.org, then open Life OS again.');
+      throw new Error('Life OS needs Node.js 22.13 or newer. Install the LTS version from nodejs.org, then open Life OS again.');
     }
 
     context = { repoRoot, nodeBin };
