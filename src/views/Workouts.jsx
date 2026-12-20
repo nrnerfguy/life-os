@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, formatShortDate, timeZoneName } from '../api.js';
+import { watchDayChange } from '../dayWatch.js';
 import Loading from '../Loading.jsx';
 import ErrorCard from '../ErrorCard.jsx';
 import ExercisePicker from '../ExercisePicker.jsx';
@@ -127,6 +128,7 @@ export default function Workouts({ goTo }) {
   const [progressExercise, setProgressExercise] = useState('');
   const formRef = useRef(null);
   const flashTimer = useRef(null);
+  const todayRef = useRef('');
 
   function makeEntry() {
     const entry = { id: nextEntryId.current, exercise: '', weight: '', reps: '' };
@@ -140,9 +142,20 @@ export default function Workouts({ goTo }) {
     try {
       // The server picks today and the clock label in this time zone, so it uses current rules.
       const res = await api.get(`/notion/workouts?tz=${encodeURIComponent(timeZoneName())}`);
+      const prevToday = todayRef.current;
+      if (res.today) todayRef.current = res.today;
       setData(res);
-      // Start the day box on the server's today; keep a day the user picked.
-      if (res.today) setForm((current) => (current.date ? current : { ...current, date: res.today }));
+      // Start the day box on the server's today. A box left on the old today
+      // follows the new day; a day the user picked stays.
+      if (res.today) {
+        setForm((current) => {
+          if (!current.date) return { ...current, date: res.today };
+          if (prevToday && prevToday !== res.today && current.date === prevToday) {
+            return { ...current, date: res.today };
+          }
+          return current;
+        });
+      }
       setError('');
     } catch (err) {
       setError(err.message);
@@ -156,6 +169,16 @@ export default function Workouts({ goTo }) {
     load();
     return () => clearTimeout(flashTimer.current);
   }, []);
+
+  // Refresh after midnight so the day limit and the default day stay current.
+  useEffect(
+    () =>
+      watchDayChange(
+        () => todayRef.current,
+        () => load(true)
+      ),
+    []
+  );
 
   useEffect(() => {
     if (!data || !data.configured || !Array.isArray(data.days)) return;
@@ -336,7 +359,16 @@ export default function Workouts({ goTo }) {
         place: form.place.trim(),
         entries: payload,
       });
+      const prevToday = todayRef.current;
+      if (res.today) todayRef.current = res.today;
       setData(res);
+      if (res.today) {
+        setForm((current) =>
+          prevToday && prevToday !== res.today && current.date === prevToday
+            ? { ...current, date: res.today }
+            : current
+        );
+      }
       setViewDay(form.date);
       const saved = res.updated?.entries || [];
       const dayLabel = formatDayOption(form.date, '');

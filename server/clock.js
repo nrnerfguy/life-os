@@ -35,6 +35,24 @@ export function zoneHour(date, timeZone) {
   return Number.isFinite(hour) ? hour % 24 : 0;
 }
 
+// Milliseconds from a moment until the next calendar day starts in the user's
+// time zone. Days can be 23 or 25 hours long when clocks change.
+export function msUntilNextDay(date, timeZone) {
+  const now = date.getTime();
+  const today = zoneDateStr(date, timeZone);
+  let lo = now + 1;
+  let hi = now + 27 * 60 * 60 * 1000;
+  while (zoneDateStr(new Date(hi), timeZone) === today && hi - now < 72 * 60 * 60 * 1000) {
+    hi += 24 * 60 * 60 * 1000;
+  }
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (zoneDateStr(new Date(mid), timeZone) === today) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo - now;
+}
+
 // Clock time for a moment in the user's time zone, such as "9:30 AM".
 // When the source text names the user's own time zone, use its wall time as
 // is. That source (such as Google Calendar) uses current time zone rules,

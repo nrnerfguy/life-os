@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, formatLongDate, formatShortDate, timeZoneName } from '../api.js';
+import { watchDayChange } from '../dayWatch.js';
 import Loading from '../Loading.jsx';
 import ErrorCard from '../ErrorCard.jsx';
 import Confetti, { useConfetti } from '../Confetti.jsx';
@@ -102,6 +103,11 @@ export default function Tracker() {
   const [metaSaving, setMetaSaving] = useState(false);
   const [metaFlash, setMetaFlash] = useState('');
   const metaKeyRef = useRef('');
+  // Async tracker replies check the latest drafts and editor state.
+  const metaDirtyRef = useRef(false);
+  const planEditorRef = useRef(null);
+  metaDirtyRef.current = metaDirty;
+  planEditorRef.current = planEditor;
   const completeRef = useRef(new Map());
   const [noteTip, setNoteTip] = useState(null);
   const tipTimerRef = useRef(null);
@@ -115,6 +121,7 @@ export default function Tracker() {
   const [progress, setProgress] = useState(null);
   const [progressError, setProgressError] = useState('');
   const loadedKeyRef = useRef('');
+  const todayRef = useRef('');
 
   useEffect(() => {
     const key = `${month}|${version}`;
@@ -127,13 +134,34 @@ export default function Tracker() {
       .get(`/tracker?${monthQuery}tz=${tz}`)
       .then((res) => {
         if (!live) return;
+        const prevToday = todayRef.current;
+        if (res.today) todayRef.current = res.today;
         setData(res);
         loadedKeyRef.current = `${res.month}|${version}`;
+        setLoadError('');
         if (!month) {
           setMonth(res.month);
           setSelected((current) => current || res.today);
+          return;
         }
-        setLoadError('');
+        if (!prevToday || !res.today || prevToday === res.today) return;
+        // The server moved to a new day. Update the today marker and limits,
+        // but keep unsaved edits and days the user picked.
+        const oldMonth = prevToday.slice(0, 7);
+        if (month !== oldMonth) return;
+        const newMonth = res.today.slice(0, 7);
+        if (newMonth !== month) {
+          // The page showed the current month. Follow it into the new month.
+          if (metaDirtyRef.current || planEditorRef.current) return;
+          setMonth(newMonth);
+          setSelected(res.today);
+          closeNoteTip();
+          setError('');
+          return;
+        }
+        if (!metaDirtyRef.current && !planEditorRef.current) {
+          setSelected((current) => (current === prevToday ? res.today : current));
+        }
       })
       .catch((err) => {
         if (live) setLoadError(err.message);
@@ -159,6 +187,16 @@ export default function Tracker() {
       live = false;
     };
   }, [range, version]);
+
+  // Refresh after midnight so the today marker and future-day limits stay current.
+  useEffect(
+    () =>
+      watchDayChange(
+        () => todayRef.current,
+        () => setVersion((v) => v + 1)
+      ),
+    []
+  );
 
   // Load the rating and note for the selected day. Drafts stay put when other
   // parts of the grid reload for the same day.

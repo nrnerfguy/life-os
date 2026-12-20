@@ -13,7 +13,7 @@ import {
   isValidDate,
   shiftDate,
 } from './habits.js';
-import { timeLabel, validTimeZone, zoneDateStr, zoneHour } from './clock.js';
+import { msUntilNextDay, timeLabel, validTimeZone, zoneDateStr, zoneHour } from './clock.js';
 import { scanPhotos, photoFolder } from './photos.js';
 import * as notion from './notion.js';
 import * as google from './google.js';
@@ -202,6 +202,18 @@ function daySummary(
     meta: metaFor(date),
   };
 }
+
+// ---------- clock ----------
+
+// The user's calendar day and the milliseconds until it changes. Pages use
+// this to refresh their today marker and date limits after midnight.
+app.get('/api/clock', (req, res) => {
+  const clock = requestClock(req);
+  res.json({
+    today: clock.today,
+    nextDayIn: msUntilNextDay(clock.now, clock.timeZone),
+  });
+});
 
 // ---------- dashboard ----------
 
