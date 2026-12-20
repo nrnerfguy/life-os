@@ -3,6 +3,8 @@ import { api, localDate, formatLongDate } from '../api.js';
 import Loading from '../Loading.jsx';
 import ErrorCard from '../ErrorCard.jsx';
 import Confetti, { useConfetti } from '../Confetti.jsx';
+import TodoCard from '../TodoCard.jsx';
+import CalendarCard from '../CalendarCard.jsx';
 
 function greeting() {
   const h = new Date().getHours();
@@ -211,13 +213,14 @@ export default function Today({ goTo }) {
 
       <section className="card">
         <div className="card-head">
-          <h2>Today&apos;s to-do list</h2>
+          <h2>Today&apos;s planned tasks</h2>
           {planItems.length > 0 && (
             <span className="hint">
               {planDone} of {planItems.length} done
             </span>
           )}
         </div>
+        <p className="hint">Your plan for today, from the Tracker.</p>
         {planItems.length === 0 ? (
           <>
             <p className="empty">
@@ -254,6 +257,10 @@ export default function Today({ goTo }) {
           </ul>
         )}
       </section>
+
+      <TodoCard />
+
+      <CalendarCard goTo={goTo} />
       <Confetti burst={confetti} />
     </div>
   );

@@ -15,6 +15,7 @@ import {
 } from './habits.js';
 import { scanPhotos, photoFolder } from './photos.js';
 import * as notion from './notion.js';
+import * as google from './google.js';
 import { fetchRecipePage, downloadRecipeImage, RecipeError } from './recipes.js';
 
 const here =
@@ -46,21 +47,22 @@ const badDate = (res) => res.status(400).json({ error: 'Bad date.' });
 
 // ---------- backups ----------
 
-// The Notion token and cache ids never go into a backup file.
+// The Notion token, Google credentials and Google tokens never go into a backup file.
 function exportableSettings() {
   return db
     .prepare('SELECT key, value FROM settings ORDER BY key')
     .all()
-    .filter((row) => !String(row.key).startsWith('notion_'));
+    .filter((row) => !String(row.key).startsWith('notion_') && !String(row.key).startsWith('google_'));
 }
 
 function buildExportData() {
   return {
     exported_at: new Date().toISOString(),
-    version: 3,
+    version: 4,
     habit_ticks: db.prepare('SELECT habit, date FROM track_ticks ORDER BY date, habit').all(),
     day_plans: db.prepare('SELECT date, slot, title, done FROM day_plans ORDER BY date, slot').all(),
     days: db.prepare('SELECT date, rating, note FROM days ORDER BY date').all(),
+    todos: db.prepare('SELECT id, text, done, created_at, done_at FROM todos ORDER BY id').all(),
     recipes: db
       .prepare(
         `SELECT id, name, source_url, site_name, servings, ingredients_json, steps_json, nutrition_json, created_at
@@ -185,6 +187,55 @@ app.get('/api/day', (req, res) => {
   const date = String(req.query.date || '');
   if (!isValidDate(date)) return badDate(res);
   res.json(daySummary(date));
+});
+
+// ---------- general to-do list ----------
+
+function todoList() {
+  return db
+    .prepare('SELECT id, text, done FROM todos ORDER BY id')
+    .all()
+    .map((row) => ({ id: row.id, text: row.text, done: !!row.done }));
+}
+
+function parseTodoId(raw) {
+  const id = Number(raw);
+  return Number.isInteger(id) && id > 0 ? id : 0;
+}
+
+app.get('/api/todos', (req, res) => {
+  res.json({ todos: todoList() });
+});
+
+app.post('/api/todos', (req, res) => {
+  const text = String(req.body?.text ?? '').trim();
+  if (!text) return res.status(400).json({ error: 'Write a task first.' });
+  if (text.length > 300) {
+    return res.status(400).json({ error: 'Keep a task to 300 characters or less.' });
+  }
+  db.prepare('INSERT INTO todos (text, done) VALUES (?, 0)').run(text);
+  res.json({ todos: todoList() });
+});
+
+app.post('/api/todos/:id/toggle', (req, res) => {
+  const id = parseTodoId(req.params.id);
+  const row = id ? db.prepare('SELECT id, done FROM todos WHERE id = ?').get(id) : null;
+  if (!row) return res.status(404).json({ error: 'Task not found.' });
+  const next = row.done ? 0 : 1;
+  db.prepare('UPDATE todos SET done = ?, done_at = ? WHERE id = ?').run(
+    next,
+    next ? new Date().toISOString() : null,
+    id
+  );
+  res.json({ todos: todoList() });
+});
+
+app.delete('/api/todos/:id', (req, res) => {
+  const id = parseTodoId(req.params.id);
+  const row = id ? db.prepare('SELECT id FROM todos WHERE id = ?').get(id) : null;
+  if (!row) return res.status(404).json({ error: 'Task not found.' });
+  db.prepare('DELETE FROM todos WHERE id = ?').run(id);
+  res.json({ todos: todoList() });
 });
 
 // ---------- tracker grid ----------
@@ -811,6 +862,145 @@ app.delete('/api/recipes/:id', (req, res) => {
   }
   db.prepare('DELETE FROM recipe_book WHERE id = ?').run(row.id);
   res.json({ ok: true });
+});
+
+// ---------- Google Calendar ----------
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (ch) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])
+  );
+}
+
+function googleCallbackPage(title, message, ok) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)} · Life OS</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; box-sizing: border-box; background: #f5f5f2; color: #1c1f1c; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  main { width: 100%; max-width: 470px; background: #ffffff; border: 1px solid #e2e4df; border-radius: 18px; padding: 32px 34px; box-sizing: border-box; }
+  .mark { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; margin-bottom: 16px; font-size: 21px; font-weight: 700; background: ${ok ? '#e8f2ec' : '#fbeeec'}; color: ${ok ? '#175237' : '#8f2a22'}; }
+  h1 { margin: 0 0 8px; font-size: 25px; font-weight: 650; letter-spacing: -0.01em; color: #111311; }
+  p { margin: 0; font-size: 16px; line-height: 1.55; color: #4d534d; }
+</style>
+</head>
+<body>
+  <main>
+    <div class="mark" aria-hidden="true">${ok ? '✓' : '!'}</div>
+    <h1>${escapeHtml(title)}</h1>
+    <p>${escapeHtml(message)}</p>
+  </main>
+</body>
+</html>`;
+}
+
+function googleRedirectUri() {
+  if (process.env.GOOGLE_REDIRECT_URI) return process.env.GOOGLE_REDIRECT_URI;
+  return `http://127.0.0.1:${PORT}/api/google/callback`;
+}
+
+app.get('/api/google/status', (req, res) => {
+  res.json(google.googleStatus());
+});
+
+app.put('/api/google/credentials', (req, res) => {
+  try {
+    const status = google.saveCredentials({
+      clientId: req.body?.client_id,
+      clientSecret: req.body?.client_secret,
+    });
+    res.json(status);
+  } catch (err) {
+    if (err instanceof google.GoogleError) return res.status(400).json({ error: err.message });
+    console.error('Google credentials save failed:', err);
+    res.status(500).json({ error: 'Could not save the Google settings. Try again.' });
+  }
+});
+
+app.post('/api/google/connect', (req, res) => {
+  try {
+    res.json({ url: google.startAuth(googleRedirectUri()) });
+  } catch (err) {
+    if (err instanceof google.GoogleError) return res.status(400).json({ error: err.message });
+    console.error('Google sign-in start failed:', err);
+    res.status(500).json({ error: 'Could not start the Google sign-in. Try again.' });
+  }
+});
+
+app.get('/api/google/callback', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  const sendPage = (status, title, message, ok) => {
+    res.status(status).type('html').send(googleCallbackPage(title, message, ok));
+  };
+  const error = String(req.query.error || '');
+  const state = String(req.query.state || '');
+  const code = String(req.query.code || '');
+  if (error) {
+    google.takePending(state);
+    if (error === 'access_denied') {
+      return sendPage(
+        200,
+        'Sign-in was cancelled',
+        'Nothing changed. Go back to Life OS and click Connect Google Calendar when you are ready.',
+        false
+      );
+    }
+    return sendPage(200, 'Google did not finish the connection', 'Go back to Life OS and try again.', false);
+  }
+  if (!code || !state) {
+    return sendPage(400, 'This link is not complete', 'Go back to Life OS and click Connect Google Calendar again.', false);
+  }
+  try {
+    await google.exchangeCode(code, state);
+    return sendPage(
+      200,
+      'Google Calendar is connected',
+      'Return to Life OS. Your Dashboard now shows the next 7 days of events.',
+      true
+    );
+  } catch (err) {
+    if (err instanceof google.GoogleError) {
+      return sendPage(400, 'Google Calendar did not connect', err.message, false);
+    }
+    console.error('Google callback failed:', err);
+    return sendPage(
+      500,
+      'Google Calendar did not connect',
+      'Something went wrong while finishing the connection. Go back to Life OS and try again.',
+      false
+    );
+  }
+});
+
+app.post('/api/google/disconnect', (req, res) => {
+  google.clearTokens();
+  res.json(google.googleStatus());
+});
+
+app.get('/api/google/events', async (req, res) => {
+  try {
+    res.json(
+      await google.eventsPreview({
+        days: 7,
+        today: req.query.today,
+        timeZone: req.query.tz,
+      })
+    );
+  } catch (err) {
+    console.error('Google Calendar read failed:', err);
+    const status = google.googleStatus();
+    res.json({
+      configured: status.configured,
+      connected: status.connected,
+      ok: false,
+      days: [],
+      error: 'Could not read Google Calendar right now. Try again in a moment.',
+    });
+  }
 });
 
 // ---------- settings ----------

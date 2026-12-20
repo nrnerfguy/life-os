@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import Loading from '../Loading.jsx';
+import GoogleSettingsCard from '../GoogleSettingsCard.jsx';
 
 const UPDATE_NOTES = {
   current: { kind: 'ok', text: 'Life OS is up to date.' },
@@ -146,7 +147,7 @@ export default function Settings() {
       <header className="view-head">
         <div>
           <h1 className="view-title">Settings</h1>
-          <p className="view-sub">Connect Notion and keep a copy of your data.</p>
+          <p className="view-sub">Connect Notion and Google Calendar, and keep a copy of your data.</p>
         </div>
       </header>
 
@@ -265,6 +266,8 @@ export default function Settings() {
         </p>
       </section>
 
+      <GoogleSettingsCard />
+
       <section className="card">
         <h2>Daily Photo folder</h2>
         <p className="muted">
@@ -290,8 +293,9 @@ export default function Settings() {
         <p className="muted">
           Life OS saves a backup file by itself each day. The files sit in the <code>backups</code>{' '}
           folder inside your data folder, and the app keeps the last 30 days. You can also download
-          a copy now. It holds your habit ticks, daily plans, day ratings and notes, and saved
-          recipes. Your Notion token is not included.
+          a copy now. It holds your habit ticks, daily plans, general to-do list, day ratings and
+          notes, and saved recipes. Your Notion token and Google connection details are not
+          included.
         </p>
         <div className="row">
           <a className="btn primary" href="/api/export" download>
@@ -348,7 +352,8 @@ export default function Settings() {
           Life OS keeps your records in a local data folder on this Mac. The desktop app stores it
           at <code>~/Library/Application Support/Life OS/data</code>, with daily backups in the{' '}
           <code>backups</code> folder inside it. No account is needed. Only workout weights and
-          reps go to Notion, and only when you connect Notion yourself.
+          reps go to Notion, and Life OS only reads your Google Calendar for the Dashboard
+          preview. Each one works only after you connect it yourself.
         </p>
       </section>
     </div>
