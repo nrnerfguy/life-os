@@ -1,15 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api, localDate, formatLongDate } from '../api.js';
+import { api, formatLongDate, timeZoneName } from '../api.js';
 import Loading from '../Loading.jsx';
 import ErrorCard from '../ErrorCard.jsx';
 import Confetti, { useConfetti } from '../Confetti.jsx';
 import TodoCard from '../TodoCard.jsx';
 import CalendarCard from '../CalendarCard.jsx';
 
-function greeting() {
-  const h = new Date().getHours();
-  if (h < 12) return 'Good morning';
-  if (h < 18) return 'Good afternoon';
+function greeting(hour) {
+  if (typeof hour !== 'number' || Number.isNaN(hour)) return 'Hello';
+  if (hour < 12) return 'Good morning';
+  if (hour < 18) return 'Good afternoon';
   return 'Good evening';
 }
 
@@ -49,7 +49,6 @@ function CameraIcon() {
 }
 
 export default function Today({ goTo }) {
-  const today = localDate();
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
@@ -66,7 +65,8 @@ export default function Today({ goTo }) {
       const id = ++loadId.current;
       if (!quiet) setChecking(true);
       try {
-        const res = await api.get(`/day?date=${today}`);
+        // The server picks today and the hour in this time zone, so it uses current rules.
+        const res = await api.get(`/day?tz=${encodeURIComponent(timeZoneName())}`);
         if (id !== loadId.current) return;
         setData(res);
         setError('');
@@ -76,7 +76,7 @@ export default function Today({ goTo }) {
         if (id === loadId.current) setChecking(false);
       }
     },
-    [today]
+    []
   );
 
   useEffect(() => {
@@ -110,7 +110,11 @@ export default function Today({ goTo }) {
     const item = data?.plan.find((entry) => entry.slot === slot);
     const turningOn = Boolean(item && !item.done);
     try {
-      await api.post('/tracker/toggle', { date: today, habit: `complete_${slot}` });
+      await api.post('/tracker/toggle', {
+        date: data.today,
+        habit: `complete_${slot}`,
+        tz: timeZoneName(),
+      });
       await load(true);
       if (turningOn) {
         setPopSlot(slot);
@@ -157,8 +161,8 @@ export default function Today({ goTo }) {
       <section className="hero">
         <div className="hero-top">
           <div>
-            <p className="hero-greet">{greeting()}</p>
-            <h1 className="hero-date">{formatLongDate(today)}</h1>
+            <p className="hero-greet">{greeting(data.hour)}</p>
+            <h1 className="hero-date">{formatLongDate(data.today)}</h1>
           </div>
           <DayRing pct={pct} done={data.doneCount} total={data.total} />
         </div>

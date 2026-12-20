@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api, localDate, formatShortDate } from '../api.js';
+import { api, formatShortDate, timeZoneName } from '../api.js';
 import Loading from '../Loading.jsx';
 import ErrorCard from '../ErrorCard.jsx';
 import ExercisePicker from '../ExercisePicker.jsx';
@@ -12,14 +12,6 @@ function formatDayOption(date, place) {
     year: 'numeric',
   });
   return place ? `${label} · ${place}` : label;
-}
-
-function timeOf(iso) {
-  try {
-    return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  } catch {
-    return '';
-  }
 }
 
 function weightText(value) {
@@ -123,7 +115,7 @@ export default function Workouts({ goTo }) {
   const [error, setError] = useState('');
   const nextEntryId = useRef(1);
   const [form, setForm] = useState(() => ({
-    date: localDate(),
+    date: '',
     place: '',
     entries: [{ id: 0, exercise: '', weight: '', reps: '' }],
   }));
@@ -146,8 +138,11 @@ export default function Workouts({ goTo }) {
     if (quiet) setSyncing(true);
     else setLoading(true);
     try {
-      const res = await api.get('/notion/workouts');
+      // The server picks today and the clock label in this time zone, so it uses current rules.
+      const res = await api.get(`/notion/workouts?tz=${encodeURIComponent(timeZoneName())}`);
       setData(res);
+      // Start the day box on the server's today; keep a day the user picked.
+      if (res.today) setForm((current) => (current.date ? current : { ...current, date: res.today }));
       setError('');
     } catch (err) {
       setError(err.message);
@@ -336,7 +331,7 @@ export default function Workouts({ goTo }) {
       reps: Number(entry.reps),
     }));
     try {
-      const res = await api.put('/notion/cells', {
+      const res = await api.put(`/notion/cells?tz=${encodeURIComponent(timeZoneName())}`, {
         date: form.date,
         place: form.place.trim(),
         entries: payload,
@@ -398,7 +393,7 @@ export default function Workouts({ goTo }) {
           </p>
         </div>
         <div className="row wrap">
-          {data.fetchedAt && <span className="hint">Synced {timeOf(data.fetchedAt)}</span>}
+          {data.fetchedAtLabel && <span className="hint">Synced {data.fetchedAtLabel}</span>}
           <button className="btn ghost small" onClick={() => load(true)} disabled={syncing}>
             {syncing ? 'Syncing…' : 'Sync now'}
           </button>
@@ -439,7 +434,7 @@ export default function Workouts({ goTo }) {
               <input
                 type="date"
                 value={form.date}
-                max={localDate()}
+                max={data.today || ''}
                 onChange={(e) => e.target.value && setForm({ ...form, date: e.target.value })}
               />
             </label>

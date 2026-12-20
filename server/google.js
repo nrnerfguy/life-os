@@ -6,6 +6,7 @@
 import crypto from 'node:crypto';
 import { getSetting, setSetting, deleteSetting } from './db.js';
 import { isValidDate, shiftDate } from './habits.js';
+import { timeLabel, validTimeZone, zoneDateStr } from './clock.js';
 
 export const GOOGLE_SCOPE = 'https://www.googleapis.com/auth/calendar.readonly';
 
@@ -304,53 +305,6 @@ async function calendarRequest(token, params) {
 function safeLink(value) {
   const link = String(value || '');
   return /^https:\/\//i.test(link) ? link : '';
-}
-
-function validTimeZone(name) {
-  const value = String(name || '').trim();
-  const fallback = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  if (!value) return fallback;
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: value }).format(new Date());
-    return value;
-  } catch {
-    return fallback;
-  }
-}
-
-// Calendar day (YYYY-MM-DD) for a moment, seen from the user's time zone.
-function zoneDateStr(date, timeZone) {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(date);
-}
-
-// Clock time for a moment in the user's time zone, such as "9:30 AM".
-// When an event is in the user's own time zone, use the wall time from Google's
-// dateTime text as is. Google uses current time zone rules, while this Mac's
-// desktop window or Node can have old time zone data.
-function timeLabel(value, timeZone, zoneName = '') {
-  const raw = String(value || '');
-  if (zoneName && zoneName.toLowerCase() === timeZone.toLowerCase()) {
-    const match = /T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.exec(raw);
-    if (match && !(match[3] === 'Z' && timeZone !== 'UTC' && timeZone !== 'Etc/UTC')) {
-      const hour = Number(match[1]);
-      if (hour <= 23) {
-        const hour12 = hour % 12 === 0 ? 12 : hour % 12;
-        return `${hour12}:${match[2]} ${hour < 12 ? 'AM' : 'PM'}`;
-      }
-    }
-  }
-  const date = new Date(raw);
-  if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(date);
 }
 
 function zoneOffsetMs(date, timeZone) {

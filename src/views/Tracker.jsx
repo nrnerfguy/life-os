@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { api, localDate, formatLongDate, formatShortDate } from '../api.js';
+import { api, formatLongDate, formatShortDate, timeZoneName } from '../api.js';
 import Loading from '../Loading.jsx';
 import ErrorCard from '../ErrorCard.jsx';
 import Confetti, { useConfetti } from '../Confetti.jsx';
@@ -81,11 +81,10 @@ function PctBars({ days }) {
 }
 
 export default function Tracker() {
-  const today = localDate();
-  const currentMonth = today.slice(0, 7);
-
-  const [month, setMonth] = useState(currentMonth);
-  const [selected, setSelected] = useState(today);
+  // The server sends today and the current month, so old time zone data in
+  // the desktop window cannot pick the wrong day.
+  const [month, setMonth] = useState('');
+  const [selected, setSelected] = useState('');
   const [data, setData] = useState(null);
   const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
@@ -115,14 +114,25 @@ export default function Tracker() {
   const [range, setRange] = useState(30);
   const [progress, setProgress] = useState(null);
   const [progressError, setProgressError] = useState('');
+  const loadedKeyRef = useRef('');
 
   useEffect(() => {
+    const key = `${month}|${version}`;
+    // The first load sets the month; do not fetch that same month again.
+    if (month && loadedKeyRef.current === key) return undefined;
     let live = true;
+    const monthQuery = month ? `month=${encodeURIComponent(month)}&` : '';
+    const tz = encodeURIComponent(timeZoneName());
     api
-      .get(`/tracker?month=${month}`)
+      .get(`/tracker?${monthQuery}tz=${tz}`)
       .then((res) => {
         if (!live) return;
         setData(res);
+        loadedKeyRef.current = `${res.month}|${version}`;
+        if (!month) {
+          setMonth(res.month);
+          setSelected((current) => current || res.today);
+        }
         setLoadError('');
       })
       .catch((err) => {
@@ -136,7 +146,7 @@ export default function Tracker() {
   useEffect(() => {
     let live = true;
     api
-      .get(`/habit-progress?days=${range}`)
+      .get(`/habit-progress?days=${range}&tz=${encodeURIComponent(timeZoneName())}`)
       .then((res) => {
         if (!live) return;
         setProgress(res);
@@ -262,6 +272,9 @@ export default function Tracker() {
     );
   }
 
+  const today = data.today;
+  const currentMonth = today.slice(0, 7);
+
   function goMonth(delta) {
     const next = shiftMonth(month, delta);
     if (next > currentMonth) return;
@@ -349,7 +362,7 @@ export default function Tracker() {
     if (turningOn) popRef.current = cellKey;
     else if (popRef.current === cellKey) popRef.current = null;
     try {
-      await api.post('/tracker/toggle', { date, habit: key });
+      await api.post('/tracker/toggle', { date, habit: key, tz: timeZoneName() });
       setVersion((v) => v + 1);
     } catch (err) {
       if (popRef.current === cellKey) popRef.current = null;
@@ -374,7 +387,7 @@ export default function Tracker() {
     setPlanSaving(true);
     setPlanError('');
     try {
-      await api.put('/plans', { date: planEditor.date, items: planEditor.items });
+      await api.put('/plans', { date: planEditor.date, items: planEditor.items, tz: timeZoneName() });
       setPlanEditor(null);
       setVersion((v) => v + 1);
     } catch (err) {
@@ -391,7 +404,7 @@ export default function Tracker() {
     setError('');
     setMetaFlash('');
     try {
-      await api.put('/day-meta', { date: selected, rating, note });
+      await api.put('/day-meta', { date: selected, rating, note, tz: timeZoneName() });
       setMetaDirty(false);
       setMetaFlash('Saved');
       setVersion((v) => v + 1);

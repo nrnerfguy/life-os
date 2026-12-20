@@ -1,13 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from './api.js';
-
-function eventTime(iso, label) {
-  // The server sends a ready clock time that uses current time zone rules.
-  if (label) return label;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-}
+import { api, timeZoneName } from './api.js';
 
 function calendarDay(dateStr, today) {
   const [y, m, d] = dateStr.split('-').map(Number);
@@ -33,9 +25,8 @@ export default function CalendarCard({ goTo }) {
       const id = ++loadId.current;
       if (!quiet) setCalChecking(true);
       try {
-        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-        // The server picks today in this time zone, so it uses current rules.
-        const res = await api.get(`/google/events?tz=${encodeURIComponent(tz)}`);
+        // The server picks today and event times in this time zone, so it uses current rules.
+        const res = await api.get(`/google/events?tz=${encodeURIComponent(timeZoneName())}`);
         if (id !== loadId.current) return;
         setCalendar(res);
         setCalError('');
@@ -167,8 +158,8 @@ export default function CalendarCard({ goTo }) {
                             {event.allDay
                               ? 'All day'
                               : event.continuesBefore
-                                ? `Until ${eventTime(event.end, event.endLabel)}`
-                                : eventTime(event.start, event.startLabel)}
+                                ? `Until ${event.endLabel || ''}`
+                                : event.startLabel || ''}
                           </span>
                           {event.url ? (
                             <a

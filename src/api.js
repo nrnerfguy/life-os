@@ -26,11 +26,14 @@ export const api = {
   del: (path) => request(path, { method: 'DELETE' }),
 };
 
-export function localDate(d = new Date()) {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+// The Mac's time zone name, such as "America/Edmonton". Old time zone data does
+// not change the name; the server turns it into dates and clock times.
+export function timeZoneName() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch {
+    return '';
+  }
 }
 
 export function formatLongDate(dateStr) {

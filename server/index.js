@@ -13,6 +13,7 @@ import {
   isValidDate,
   shiftDate,
 } from './habits.js';
+import { timeLabel, validTimeZone, zoneDateStr, zoneHour } from './clock.js';
 import { scanPhotos, photoFolder } from './photos.js';
 import * as notion from './notion.js';
 import * as google from './google.js';
@@ -42,8 +43,26 @@ if (parentPid > 0) {
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
-const today = () => localDateStr(new Date());
 const badDate = (res) => res.status(400).json({ error: 'Bad date.' });
+
+// One clock for the whole request. The desktop window can have old time zone
+// data, so the server picks the user's calendar day and clock labels.
+function requestClock(req) {
+  const timeZone = validTimeZone(req?.query?.tz || req?.body?.tz);
+  const now = new Date();
+  return { timeZone, now, today: zoneDateStr(now, timeZone) };
+}
+
+// Send the window the user's calendar day and ready clock labels made with the
+// server's time zone data.
+function withClock(data, req) {
+  const clock = requestClock(req);
+  return {
+    ...data,
+    today: clock.today,
+    fetchedAtLabel: data.fetchedAt ? timeLabel(data.fetchedAt, clock.timeZone) : '',
+  };
+}
 
 // ---------- backups ----------
 
@@ -155,10 +174,13 @@ function metaFor(date) {
   return { rating: row?.rating ?? null, note: row?.note || '' };
 }
 
-function daySummary(date, { photoScan = scanPhotos(), ticks, plansBySlot } = {}) {
+function daySummary(
+  date,
+  { photoScan = scanPhotos(), ticks, plansBySlot, today: todayStr = localDateStr(new Date()) } = {}
+) {
   const tickSet = ticks || ticksForRange(date, date).get(date) || new Set();
   const planMap = plansBySlot || plansForRange(date, date).get(date) || new Map();
-  const future = date > today();
+  const future = date > todayStr;
   // A future-dated photo file must not tick a future day.
   const done = future ? new Set() : doneSetFor(date, tickSet, planMap, photoScan.dates);
   const photoCount = future ? 0 : photoScan.dates[date] || 0;
@@ -184,9 +206,15 @@ function daySummary(date, { photoScan = scanPhotos(), ticks, plansBySlot } = {})
 // ---------- dashboard ----------
 
 app.get('/api/day', (req, res) => {
-  const date = String(req.query.date || '');
-  if (!isValidDate(date)) return badDate(res);
-  res.json(daySummary(date));
+  const requested = String(req.query.date || '');
+  if (requested && !isValidDate(requested)) return badDate(res);
+  const clock = requestClock(req);
+  const date = requested || clock.today;
+  res.json({
+    ...daySummary(date, { today: clock.today }),
+    today: clock.today,
+    hour: zoneHour(clock.now, clock.timeZone),
+  });
 });
 
 // ---------- general to-do list ----------
@@ -241,7 +269,7 @@ app.delete('/api/todos/:id', (req, res) => {
 // ---------- tracker grid ----------
 
 app.get('/api/tracker', (req, res) => {
-  const current = today();
+  const current = requestClock(req).today;
   let month = String(req.query.month || current.slice(0, 7));
   if (!MONTH_RE.test(month)) month = current.slice(0, 7);
   const [year, monthNum] = month.split('-').map(Number);
@@ -301,7 +329,9 @@ app.post('/api/tracker/toggle', (req, res) => {
   if (!isValidDate(date)) return badDate(res);
   const def = HABIT_MAP[key];
   if (!def) return res.status(400).json({ error: 'Unknown habit.' });
-  if (date > today()) return res.status(400).json({ error: 'You cannot tick a future day.' });
+  if (date > requestClock(req).today) {
+    return res.status(400).json({ error: 'You cannot tick a future day.' });
+  }
   if (def.special === 'plan') {
     return res.status(400).json({ error: 'Use the plan editor to set this day.' });
   }
@@ -338,7 +368,8 @@ app.post('/api/tracker/toggle', (req, res) => {
 app.put('/api/plans', (req, res) => {
   const date = String(req.body?.date || '');
   if (!isValidDate(date)) return badDate(res);
-  if (date > today()) return res.status(400).json({ error: 'You cannot plan a future day.' });
+  const clock = requestClock(req);
+  if (date > clock.today) return res.status(400).json({ error: 'You cannot plan a future day.' });
   const raw = Array.isArray(req.body?.items) ? req.body.items : [];
   const items = [0, 1, 2].map((index) => String(raw[index] ?? '').trim().slice(0, 300));
 
@@ -370,13 +401,15 @@ app.put('/api/plans', (req, res) => {
       );
     }
   }
-  res.json(daySummary(date));
+  res.json(daySummary(date, { today: clock.today }));
 });
 
 app.put('/api/day-meta', (req, res) => {
   const date = String(req.body?.date || '');
   if (!isValidDate(date)) return badDate(res);
-  if (date > today()) return res.status(400).json({ error: 'You cannot rate a future day.' });
+  if (date > requestClock(req).today) {
+    return res.status(400).json({ error: 'You cannot rate a future day.' });
+  }
   let rating = req.body?.rating;
   if (rating === null || rating === undefined || rating === '') {
     rating = null;
@@ -425,7 +458,7 @@ function firstActivityDate(current, photoDates) {
 app.get('/api/habit-progress', (req, res) => {
   const requested = Number(req.query.days) || 30;
   const range = [7, 30, 90].includes(requested) ? requested : 30;
-  const current = today();
+  const current = requestClock(req).today;
   const rangeStart = shiftDate(current, -(range - 1));
   const photoScan = scanPhotos();
   const first = firstActivityDate(current, photoScan.dates);
@@ -580,14 +613,16 @@ app.get('/api/notion/workouts', async (req, res) => {
     const data = notion.tableToClientData(live.parsed, pageTitle);
     data.fetchedAt = new Date().toISOString();
     saveNotionSnapshot(data);
-    res.json({ configured: true, ok: true, stale: false, ...data });
+    res.json(withClock({ configured: true, ok: true, stale: false, ...data }, req));
   } catch (err) {
     const message = err instanceof notion.NotionError ? err.message : 'Could not read Notion right now.';
     const snapshot = loadNotionSnapshot();
     if (snapshot) {
-      return res.json({ configured: true, ok: false, stale: true, error: message, ...snapshot });
+      return res.json(
+        withClock({ configured: true, ok: false, stale: true, error: message, ...snapshot }, req)
+      );
     }
-    res.json({ configured: true, ok: false, stale: false, error: message });
+    res.json(withClock({ configured: true, ok: false, stale: false, error: message }, req));
   }
 });
 
@@ -724,18 +759,23 @@ async function saveNotionCells(req, res, rawEntries) {
     data.fetchedAt = new Date().toISOString();
     saveNotionSnapshot(data);
     const updatedEntries = columns.map((item) => ({ exercise: item.exercise, text: item.text }));
-    res.json({
-      configured: true,
-      ok: true,
-      stale: false,
-      ...data,
-      updated: {
-        date,
-        entries: updatedEntries,
-        exercise: updatedEntries[0].exercise,
-        text: updatedEntries[0].text,
-      },
-    });
+    res.json(
+      withClock(
+        {
+          configured: true,
+          ok: true,
+          stale: false,
+          ...data,
+          updated: {
+            date,
+            entries: updatedEntries,
+            exercise: updatedEntries[0].exercise,
+            text: updatedEntries[0].text,
+          },
+        },
+        req
+      )
+    );
   } catch (err) {
     if (err instanceof notion.NotionError) {
       return res.status(502).json({ error: err.message });
