@@ -328,6 +328,31 @@ function zoneDateStr(date, timeZone) {
   }).format(date);
 }
 
+// Clock time for a moment in the user's time zone, such as "9:30 AM".
+// When an event is in the user's own time zone, use the wall time from Google's
+// dateTime text as is. Google uses current time zone rules, while this Mac's
+// desktop window or Node can have old time zone data.
+function timeLabel(value, timeZone, zoneName = '') {
+  const raw = String(value || '');
+  if (zoneName && zoneName.toLowerCase() === timeZone.toLowerCase()) {
+    const match = /T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.exec(raw);
+    if (match && !(match[3] === 'Z' && timeZone !== 'UTC' && timeZone !== 'Etc/UTC')) {
+      const hour = Number(match[1]);
+      if (hour <= 23) {
+        const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+        return `${hour12}:${match[2]} ${hour < 12 ? 'AM' : 'PM'}`;
+      }
+    }
+  }
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(date);
+}
+
 function zoneOffsetMs(date, timeZone) {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -466,23 +491,19 @@ export async function eventsPreview({ days = 7, today: todayParam = '', timeZone
       const endRaw = item.end?.dateTime || item.start.dateTime;
       const endDate = new Date(endRaw);
       const day = zoneDateStr(startDate, timeZone);
+      const timed = {
+        ...base,
+        allDay: false,
+        start: item.start.dateTime,
+        end: endRaw,
+        startLabel: timeLabel(item.start.dateTime, timeZone, item.start.timeZone),
+        endLabel: timeLabel(endRaw, timeZone, item.end?.timeZone || item.start.timeZone),
+      };
       if (dayMap.has(day)) {
-        dayMap.get(day).push({
-          ...base,
-          allDay: false,
-          start: item.start.dateTime,
-          end: endRaw,
-          continuesBefore: false,
-        });
+        dayMap.get(day).push({ ...timed, continuesBefore: false });
       } else if (endDate > start && startDate < end) {
         // An event that began before today and runs into today still shows on today.
-        dayMap.get(dayList[0]).push({
-          ...base,
-          allDay: false,
-          start: item.start.dateTime,
-          end: endRaw,
-          continuesBefore: true,
-        });
+        dayMap.get(dayList[0]).push({ ...timed, continuesBefore: true });
       }
     }
   }

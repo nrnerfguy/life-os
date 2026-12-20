@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api, localDate } from './api.js';
+import { api } from './api.js';
 
-function eventTime(iso) {
+function eventTime(iso, label) {
+  // The server sends a ready clock time that uses current time zone rules.
+  if (label) return label;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -21,7 +23,6 @@ function calendarDay(dateStr, today) {
 }
 
 export default function CalendarCard({ goTo }) {
-  const today = localDate();
   const [calendar, setCalendar] = useState(null);
   const [calError, setCalError] = useState('');
   const [calChecking, setCalChecking] = useState(false);
@@ -33,9 +34,8 @@ export default function CalendarCard({ goTo }) {
       if (!quiet) setCalChecking(true);
       try {
         const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-        const res = await api.get(
-          `/google/events?today=${today}&tz=${encodeURIComponent(tz)}`
-        );
+        // The server picks today in this time zone, so it uses current rules.
+        const res = await api.get(`/google/events?tz=${encodeURIComponent(tz)}`);
         if (id !== loadId.current) return;
         setCalendar(res);
         setCalError('');
@@ -45,7 +45,7 @@ export default function CalendarCard({ goTo }) {
         if (id === loadId.current) setCalChecking(false);
       }
     },
-    [today]
+    []
   );
 
   useEffect(() => {
@@ -141,9 +141,12 @@ export default function CalendarCard({ goTo }) {
           )}
           <ol className="cal-week" aria-label="Events for the next 7 days">
             {calendar.days.map((day) => {
-              const info = calendarDay(day.date, today);
+              const info = calendarDay(day.date, calendar.today);
               return (
-                <li key={day.date} className={`cal-day ${day.date === today ? 'is-today' : ''}`}>
+                <li
+                  key={day.date}
+                  className={`cal-day ${day.date === calendar.today ? 'is-today' : ''}`}
+                >
                   <div className="cal-day-head">
                     <span className="cal-dow">{info.label}</span>
                     <span className="cal-date">
@@ -164,8 +167,8 @@ export default function CalendarCard({ goTo }) {
                             {event.allDay
                               ? 'All day'
                               : event.continuesBefore
-                                ? `Until ${eventTime(event.end)}`
-                                : eventTime(event.start)}
+                                ? `Until ${eventTime(event.end, event.endLabel)}`
+                                : eventTime(event.start, event.startLabel)}
                           </span>
                           {event.url ? (
                             <a
