@@ -4,6 +4,7 @@ import path from 'node:path';
 import { db, dataDir, getSetting, setSetting, deleteSetting } from './db.js';
 import { GROUPS, HABITS, HABIT_MAP, isValidDate } from './habits.js';
 import { validTimeZone, zoneDateStr } from './clock.js';
+import { SYNC_SECRET_KEYS, SYNC_TRANSIENT_KEYS } from './syncKeys.js';
 import {
   CUSTOM_KEY_RE,
   HABIT_LABEL_MAX,
@@ -15,11 +16,12 @@ import {
 
 export const BACKUP_VERSION = 6;
 const SECRET_PREFIXES = ['notion_', 'google_'];
-const SECRET_KEYS = new Set(['auth_secret', 'device_code_secret']);
+const SECRET_KEYS = new Set(['auth_secret', 'device_code_secret', ...SYNC_SECRET_KEYS]);
 const TRANSIENT_SETTINGS = new Set([
   'photo_reminder_last_sent',
   'auto_backup_last_date',
   'auto_backup_last_error',
+  ...SYNC_TRANSIENT_KEYS,
 ]);
 const GROUP_KEYS = new Set(GROUPS.map((group) => group.key));
 const AUTO_BACKUP_FILE_RE = /^life-os-backup-\d{4}-\d{2}-\d{2}\.json$/;
@@ -48,8 +50,8 @@ function isSafeSetting(key) {
   );
 }
 
-// The Notion token, Google credentials, Google tokens, the sign-in secret and the
-// Mac phone-code secret never go into a backup file.
+// The Notion token, Google credentials, Google tokens, the sign-in secret, the
+// Mac phone-code secret and the website sync setup never go into a backup file.
 export function exportableSettings() {
   return db
     .prepare('SELECT key, value FROM settings ORDER BY key')
@@ -486,13 +488,9 @@ export function previewBackup(data) {
   };
 }
 
-// Replace local trackers, plans, to-dos and recipes with the backup. Keeps
-// Notion and Google secrets. Writes a safety copy first.
-export function restoreBackup(data) {
-  const backup = validateBackup(data);
-  let safetyFile;
+function writeSafetyOrFail() {
   try {
-    safetyFile = writeSafetyCopy();
+    return writeSafetyCopy();
   } catch (err) {
     console.error('Safety backup failed:', err.message);
     throw new BackupError(
@@ -500,7 +498,12 @@ export function restoreBackup(data) {
       500
     );
   }
+}
 
+// Replace local trackers, plans, to-dos and recipes with the backup. With
+// keepSettings, this Mac keeps its own settings (photo folder, backup folder and
+// so on), which is what the website copy needs.
+function applyBackup(backup, { keepSettings = false } = {}) {
   try {
     db.exec('BEGIN IMMEDIATE');
     db.exec(
@@ -555,37 +558,39 @@ export function restoreBackup(data) {
     );
     for (const row of backup.weekly_reviews) insertWeek.run(row.week_start, row.note);
 
-    const safeKeys = db
-      .prepare('SELECT key FROM settings')
-      .all()
-      .map((row) => row.key)
-      .filter(isSafeSetting);
-    const deleteRow = db.prepare('DELETE FROM settings WHERE key = ?');
-    for (const key of safeKeys) deleteRow.run(key);
-    const writeRow = db.prepare(
-      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
-    );
-    // The automatic backup folder may be a Mac path. If that folder is not on this
-    // machine (for example, after a restore on the website), keep automatic backup
-    // off instead of showing an error about a folder that is not there.
-    const backupFolder = backup.settings.find((row) => row.key === 'auto_backup_folder');
-    let folderHere = false;
-    if (backupFolder && backupFolder.value) {
-      try {
-        folderHere = fs.statSync(backupFolder.value).isDirectory();
-      } catch {}
-    }
-    for (const row of backup.settings) {
-      if (!folderHere && (row.key === 'auto_backup_folder' || row.key === 'auto_backup_enabled')) {
-        continue;
+    if (!keepSettings) {
+      const safeKeys = db
+        .prepare('SELECT key FROM settings')
+        .all()
+        .map((row) => row.key)
+        .filter(isSafeSetting);
+      const deleteRow = db.prepare('DELETE FROM settings WHERE key = ?');
+      for (const key of safeKeys) deleteRow.run(key);
+      const writeRow = db.prepare(
+        'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+      );
+      // The automatic backup folder may be a Mac path. If that folder is not on this
+      // machine (for example, after a restore on the website), keep automatic backup
+      // off instead of showing an error about a folder that is not there.
+      const backupFolder = backup.settings.find((row) => row.key === 'auto_backup_folder');
+      let folderHere = false;
+      if (backupFolder && backupFolder.value) {
+        try {
+          folderHere = fs.statSync(backupFolder.value).isDirectory();
+        } catch {}
       }
-      writeRow.run(row.key, row.value);
-    }
+      for (const row of backup.settings) {
+        if (!folderHere && (row.key === 'auto_backup_folder' || row.key === 'auto_backup_enabled')) {
+          continue;
+        }
+        writeRow.run(row.key, row.value);
+      }
 
-    // The old run state belongs to the data that was just replaced. The next
-    // timer check starts fresh with the restored folder choice.
-    deleteSetting('auto_backup_last_date');
-    deleteSetting('auto_backup_last_error');
+      // The old run state belongs to the data that was just replaced. The next
+      // timer check starts fresh with the restored folder choice.
+      deleteSetting('auto_backup_last_date');
+      deleteSetting('auto_backup_last_error');
+    }
 
     db.exec('COMMIT');
   } catch (err) {
@@ -594,12 +599,35 @@ export function restoreBackup(data) {
     } catch {}
     throw err;
   }
+}
 
+// Replace local trackers, plans, to-dos and recipes with the backup. Keeps
+// Notion and Google secrets. Writes a safety copy first.
+export function restoreBackup(data) {
+  const backup = validateBackup(data);
+  const safetyFile = writeSafetyOrFail();
+  applyBackup(backup);
   return {
     version: backup.version,
     exported_at: backup.exported_at,
     counts: countsFor(backup),
     current: currentCounts(),
     safety_file: path.basename(safetyFile),
+  };
+}
+
+// Put the website data on this Mac. Replaces the tracker data and keeps this
+// Mac's own settings (photo folder, backup folder, Notion, Google, sync setup).
+// Writes a safety copy first.
+export function restoreWebsiteData(data) {
+  const backup = validateBackup(data);
+  const safetyFile = writeSafetyOrFail();
+  applyBackup(backup, { keepSettings: true });
+  return {
+    version: backup.version,
+    exported_at: backup.exported_at,
+    counts: countsFor(backup),
+    safety_file: path.basename(safetyFile),
+    images: backup.recipes.map((row) => row.image_file).filter(Boolean),
   };
 }

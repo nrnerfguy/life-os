@@ -4,6 +4,7 @@ import Loading from '../Loading.jsx';
 import GoogleSettingsCard from '../GoogleSettingsCard.jsx';
 import HabitsSettingsCard from '../HabitsSettingsCard.jsx';
 import PhoneCodeCard from '../PhoneCodeCard.jsx';
+import WebsiteSyncCard from '../WebsiteSyncCard.jsx';
 
 const UPDATE_NOTES = {
   current: { kind: 'ok', text: 'Life OS is up to date.' },
@@ -58,7 +59,7 @@ function dayLabel(dateStr) {
   });
 }
 
-export default function Settings({ hosted = false, codeRequired = false, onSignOut }) {
+export default function Settings({ hosted = false, codeRequired = false, onSignOut, onSynced }) {
   const [settings, setSettings] = useState(null);
   const [token, setToken] = useState('');
   const [pageTitle, setPageTitle] = useState('Workout Weight');
@@ -786,6 +787,8 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
           </div>
         )}
       </section>
+
+      {!hosted && <WebsiteSyncCard onSynced={onSynced} />}
 
       {!hosted && <PhoneCodeCard />}
 

@@ -64,6 +64,8 @@ function savedTab() {
 export default function App() {
   const [tab, setTab] = useState(savedTab);
   const [auth, setAuth] = useState(null);
+  // Bumped when website data lands on this Mac, so the open view loads it again.
+  const [dataVersion, setDataVersion] = useState(0);
   const active = TABS.find((t) => t.id === tab) || TABS[0];
   const Current = active.View;
   const hosted = Boolean(auth && auth.required);
@@ -149,6 +151,35 @@ export default function App() {
     };
   }, [open]);
 
+  // On the Mac app, get new website data when the window opens and when it comes
+  // back to the front. The server skips this when sync is off or local data changed.
+  useEffect(() => {
+    if (!open || hosted) return undefined;
+    let live = true;
+    let lastTry = 0;
+    const pull = async () => {
+      if (Date.now() - lastTry < 60000) return;
+      lastTry = Date.now();
+      try {
+        const result = await api.post('/sync/website/auto', {});
+        if (live && result && result.applied) setDataVersion((v) => v + 1);
+      } catch {
+        // Website sync must never break the app.
+      }
+    };
+    pull();
+    const wake = () => {
+      if (document.visibilityState === 'visible') pull();
+    };
+    window.addEventListener('focus', wake);
+    document.addEventListener('visibilitychange', wake);
+    return () => {
+      live = false;
+      window.removeEventListener('focus', wake);
+      document.removeEventListener('visibilitychange', wake);
+    };
+  }, [open, hosted]);
+
   async function signOut() {
     try {
       await api.post('/auth/logout', {});
@@ -211,12 +242,15 @@ export default function App() {
       </aside>
 
       <main className="main">
-        <ErrorBoundary key={tab}>
+        {/* A new website copy remounts the open view so it loads the new data.
+            Settings stays mounted so its sync message stays on screen. */}
+        <ErrorBoundary key={tab === 'settings' ? 'settings' : `${tab}:${dataVersion}`}>
           <Current
             goTo={setTab}
             hosted={hosted}
             codeRequired={Boolean(auth.codeRequired)}
             onSignOut={signOut}
+            onSynced={() => setDataVersion((v) => v + 1)}
           />
         </ErrorBoundary>
       </main>

@@ -39,6 +39,32 @@ Backup files leave out your Notion token and Google connection details. Type the
 again on the website. Google Calendar sign-in works on the Mac app only. Recipe photos and the
 Daily Photo folder stay on the Mac.
 
+## Get website data on the Mac app
+
+Your Mac app can copy the website data by itself. This goes one way: website → Mac.
+
+1. In Railway, open the `life-os` service → **Variables** and add:
+   - `LIFEOS_SYNC_KEY` = a long random string (16 or more characters).
+
+   Click **Deploy**.
+2. On the Mac app, open **Settings → Website data**. Type your website link (for example
+   `https://your-site.up.railway.app`). Paste the same value as the sync key. Click **Save**.
+3. Click **Get data now**. Life OS copies the website data to the Mac and saves a safety copy of
+   the old Mac data first.
+
+With **Get website data when Life OS opens or comes to the front** on, the Mac app does this
+by itself when it opens or comes to the front. The website link and key stay on the Mac and are
+left out of backup files.
+
+- The sync replaces the tracker data on the Mac: habit list, ticks, plans, ratings and notes,
+  to-dos, weekly reviews, recipes and recipe photos. Mac settings stay: Daily Photo folder,
+  backup folder, Notion, Google and the sync setup.
+- If this Mac has its own data that is not on the website (before the first copy, or after
+  changes on the Mac), the automatic copy waits. Open **Settings → Website data** and click
+  **Get data now** to replace the Mac data with the website data.
+- Data you add on the Mac does not go to the website. To move it there, use **Download backup**
+  on the Mac and **Restore backup** on the website.
+
 ## Good to know
 
 - The Free plan includes $5 of usage each month, 1 project, and one 0.5 GB volume. If the usage

@@ -49,6 +49,17 @@ import {
   runAutoBackup,
   writeDailyBackup,
 } from './backups.js';
+import {
+  SyncError,
+  clearWebsiteSync,
+  pullWebsiteData,
+  saveWebsiteSync,
+  syncKeyOn,
+  syncKeyValid,
+  websiteSyncAuto,
+  websiteSyncConfigured,
+  websiteSyncStatus,
+} from './sync.js';
 import { scanPhotos, photoFolder } from './photos.js';
 import * as notion from './notion.js';
 import * as google from './google.js';
@@ -93,6 +104,9 @@ if (codeStepOn() && !codeSecretValid()) {
   console.warn(
     'LIFEOS_CODE_SECRET is not valid. Copy the secret again from Life OS on your Mac (Settings → Phone sign-in code).'
   );
+}
+if (syncKeyOn() && String(process.env.LIFEOS_SYNC_KEY).trim().length < 16) {
+  console.warn('LIFEOS_SYNC_KEY is short. Use at least 16 characters.');
 }
 
 app.get('/api/auth/status', (req, res) => {
@@ -144,6 +158,95 @@ app.get('/api/device-code', (req, res) => {
   const secret = ensureLocalCodeSecret();
   const state = codeStatus(secret);
   res.json({ secret, code: state.code, secondsLeft: state.secondsLeft });
+});
+
+// ---------- website data on the Mac app (one way: website -> this Mac) ----------
+
+// The website serves its data to the Mac app when LIFEOS_SYNC_KEY is set and the
+// request carries the same key. Without the key, these routes are not there.
+app.get('/api/sync/export', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!syncKeyOn()) return res.status(404).json({ error: 'Not found.' });
+  if (!syncKeyValid(req)) return res.status(401).json({ error: 'The sync key is not right.' });
+  res.json(buildExportData());
+});
+
+app.get('/api/sync/recipe-image/:file', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!syncKeyOn()) return res.status(404).json({ error: 'Not found.' });
+  if (!syncKeyValid(req)) return res.status(401).json({ error: 'The sync key is not right.' });
+  const file = String(req.params.file || '');
+  if (!/^[a-f0-9]{16}\.(jpg|jpeg|png|webp|gif|avif)$/.test(file)) {
+    return res.status(404).json({ error: 'Image not found.' });
+  }
+  const full = path.join(IMAGES_DIR, file);
+  if (!fs.existsSync(full)) return res.status(404).json({ error: 'Image not found.' });
+  res.sendFile(full);
+});
+
+// The next routes belong to the Mac app only. The website never serves them.
+function macOnly(req, res) {
+  if (authRequired()) {
+    res.status(404).json({ error: 'Not found.' });
+    return false;
+  }
+  return true;
+}
+
+app.get('/api/sync/website', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!macOnly(req, res)) return;
+  res.json(websiteSyncStatus());
+});
+
+app.put('/api/sync/website', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!macOnly(req, res)) return;
+  try {
+    res.json(saveWebsiteSync({ url: req.body?.url, key: req.body?.key, auto: req.body?.auto }));
+  } catch (err) {
+    if (err instanceof SyncError) return res.status(err.status || 400).json({ error: err.message });
+    console.error('Website sync save failed:', err);
+    res.status(500).json({ error: 'Could not save the website sync setup. Try again.' });
+  }
+});
+
+app.delete('/api/sync/website', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!macOnly(req, res)) return;
+  res.json(clearWebsiteSync());
+});
+
+app.post('/api/sync/website/run', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!macOnly(req, res)) return;
+  try {
+    const result = await pullWebsiteData();
+    if (result && result.applied) autoBackupTick(true);
+    res.json(result);
+  } catch (err) {
+    if (err instanceof SyncError) return res.status(err.status || 400).json({ error: err.message });
+    console.error('Website sync failed:', err);
+    res.status(500).json({ error: 'Life OS could not get the website data. Try again in a moment.' });
+  }
+});
+
+// Called when the Mac app opens. Quiet: errors stay in the sync card, not here.
+app.post('/api/sync/website/auto', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!macOnly(req, res)) return;
+  if (!websiteSyncConfigured() || !websiteSyncAuto()) {
+    return res.json({ ok: true, skipped: 'off' });
+  }
+  try {
+    const result = await pullWebsiteData({ auto: true });
+    if (result && result.applied) autoBackupTick(true);
+    res.json(result);
+  } catch (err) {
+    if (!(err instanceof SyncError)) console.error('Website sync failed:', err);
+    const error = err instanceof SyncError ? err.message : 'Life OS could not get the website data.';
+    res.json({ ok: false, skipped: 'error', error });
+  }
 });
 
 // Every other API call needs the browser session when the password is on.
