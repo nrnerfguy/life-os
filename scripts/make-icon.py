@@ -2,8 +2,9 @@
 """Draws the Life OS app icon. Uses only the Python standard library.
 
 Writes:
-  desktop/build/icon.png   1024 x 1024
-  desktop/build/icon.icns  Mac icon with all sizes (16 to 1024)
+  desktop/build/icon.png        1024 x 1024
+  desktop/build/icon.icns       Mac icon with all sizes (16 to 1024)
+  public/apple-touch-icon.png   180 x 180 home screen icon for the website
 """
 
 import math
@@ -69,8 +70,7 @@ def sd_segment(px, py, ax, ay, bx, by):
     return math.hypot(pax - bax * h, pay - bay * h)
 
 
-def arc_sdf(dx, dy, length):
-    cx_r, cy_r, radius, hw = RING
+def arc_sdf(dx, dy, length, radius=RING[2], hw=RING[3]):
     if math.degrees(math.atan2(dy, dx)) >= RING_START:
         return abs(length - radius) - hw
     # Round caps at both ends of the arc.
@@ -177,6 +177,82 @@ def render(size):
     return buf
 
 
+# Home screen icon: the same dark tile, ring and check as the app icon, edge
+# to edge and with no shadow. iOS and Android round the corners themselves.
+# The app icon half width is BODY[2] (412), so this scales the shapes up to
+# fill the 1024 x 1024 tile.
+TOUCH_K = 512.0 / BODY[2]
+
+
+def render_touch(size):
+    scale = 1024.0 / size
+    buf = bytearray(size * size * 4)
+    center = 512.0
+    rr = RING[2] * TOUCH_K
+    rhw = RING[3] * TOUCH_K
+    check_w = CHECK_W * TOUCH_K
+    ax = center + (CHECK_A[0] - center) * TOUCH_K
+    ay = center + (CHECK_A[1] - center) * TOUCH_K
+    bx = center + (CHECK_B[0] - center) * TOUCH_K
+    by = center + (CHECK_B[1] - center) * TOUCH_K
+    cx = center + (CHECK_C[0] - center) * TOUCH_K
+    cy = center + (CHECK_C[1] - center) * TOUCH_K
+    ring_top = center - rr
+    ring_span = 2.0 * rr
+
+    for y in range(size):
+        py = (y + 0.5) * scale
+        row = y * size * 4
+        for x in range(size):
+            px = (x + 0.5) * scale
+            cr, cg, cb = mix(BODY_TOP, BODY_BOT, py / 1024.0)
+            dx = px - center
+            dy = py - center
+            length = math.hypot(dx, dy)
+
+            # Full ring track.
+            sa = 0.5 - (abs(length - rr) - rhw) / scale
+            if sa > 1.0:
+                sa = 1.0
+            if sa > 0.0:
+                inv = 1.0 - sa
+                cr = TRACK[0] * sa + cr * inv
+                cg = TRACK[1] * sa + cg * inv
+                cb = TRACK[2] * sa + cb * inv
+
+                # Green progress arc.
+                sa = 0.5 - arc_sdf(dx, dy, length, rr, rhw) / scale
+                if sa > 1.0:
+                    sa = 1.0
+                if sa > 0.0:
+                    col = mix(GREEN_TOP, GREEN_BOT, (py - ring_top) / ring_span)
+                    inv = 1.0 - sa
+                    cr = col[0] * sa + cr * inv
+                    cg = col[1] * sa + cg * inv
+                    cb = col[2] * sa + cb * inv
+
+            # White check mark in the middle.
+            d1 = sd_segment(px, py, ax, ay, bx, by)
+            d2 = sd_segment(px, py, bx, by, cx, cy)
+            d = (d1 if d1 < d2 else d2) - check_w
+            sa = 0.5 - d / scale
+            if sa > 1.0:
+                sa = 1.0
+            if sa > 0.0:
+                inv = 1.0 - sa
+                cr = CHECK[0] * sa + cr * inv
+                cg = CHECK[1] * sa + cg * inv
+                cb = CHECK[2] * sa + cb * inv
+
+            idx = row + x * 4
+            buf[idx] = int(cr + 0.5)
+            buf[idx + 1] = int(cg + 0.5)
+            buf[idx + 2] = int(cb + 0.5)
+            buf[idx + 3] = 255
+
+    return buf
+
+
 def png_bytes(width, height, pixels):
     def chunk(tag, data):
         body = tag + data
@@ -228,7 +304,13 @@ def main():
     with open(os.path.join(OUT_DIR, 'icon.icns'), 'wb') as f:
         f.write(icns)
 
-    print('wrote desktop/build/icon.png and desktop/build/icon.icns')
+    public_dir = os.path.join(ROOT, 'public')
+    os.makedirs(public_dir, exist_ok=True)
+    with open(os.path.join(public_dir, 'apple-touch-icon.png'), 'wb') as f:
+        f.write(png_bytes(180, 180, render_touch(180)))
+    print('rendered 180x180 home screen icon')
+
+    print('wrote desktop/build/icon.png, desktop/build/icon.icns and public/apple-touch-icon.png')
 
 
 if __name__ == '__main__':
