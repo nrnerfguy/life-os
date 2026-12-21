@@ -70,6 +70,8 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [tzFixing, setTzFixing] = useState(false);
+  const [tzError, setTzError] = useState('');
 
   const [photoFolderSaving, setPhotoFolderSaving] = useState(false);
   const [photoMessage, setPhotoMessage] = useState('');
@@ -88,6 +90,9 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
   );
   const canChooseBackupFolder = Boolean(
     window.lifeOS && typeof window.lifeOS.chooseBackupFolder === 'function'
+  );
+  const canFixTimeZone = Boolean(
+    !hosted && window.lifeOS && typeof window.lifeOS.fixTimeZone === 'function'
   );
 
   const [autoEnabled, setAutoEnabled] = useState(false);
@@ -173,6 +178,27 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
       setUpdateNote(UPDATE_ERROR);
     } finally {
       setCheckingUpdates(false);
+    }
+  }
+
+  async function retryTimeZone() {
+    if (tzFixing || !canFixTimeZone) return;
+    setTzFixing(true);
+    setTzError('');
+    try {
+      const result = await window.lifeOS.fixTimeZone();
+      if (!result || !result.ok) {
+        setTzError(
+          'Life OS still could not get the newest Node.js. Check your internet connection, then try again.'
+        );
+      }
+      // When it works, Life OS starts again with the newer Node.js and reloads this page.
+    } catch (err) {
+      setTzError(
+        'Life OS still could not get the newest Node.js. Check your internet connection, then try again.'
+      );
+    } finally {
+      setTzFixing(false);
     }
   }
 
@@ -389,10 +415,33 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
       {error && <div className="alert">{error}</div>}
       {settings.time_zone_data_ok === false && (
         <div className="alert" role="alert">
-          The time zone data in Node.js is old
-          {settings.time_zone_data ? ` (${settings.time_zone_data})` : ''}. Dates and clock times
-          can be one hour off. Install the newest LTS version from nodejs.org, then close and open
-          Life OS.
+          {hosted ? (
+            <>
+              The time zone data on this server is old
+              {settings.time_zone_data ? ` (${settings.time_zone_data})` : ''}. Dates and clock
+              times can be one hour off. Update the site to use a newer Node.js.
+            </>
+          ) : (
+            <>
+              Life OS could not get the newest Node.js by itself. The time zone data is old
+              {settings.time_zone_data ? ` (${settings.time_zone_data})` : ''}. Dates and clock
+              times can be one hour off. Check your internet connection, then{' '}
+              {canFixTimeZone
+                ? 'try again.'
+                : 'quit Life OS with Command-Q, then open it again.'}{' '}
+              {canFixTimeZone && (
+                <button
+                  type="button"
+                  className="btn ghost small"
+                  onClick={retryTimeZone}
+                  disabled={tzFixing}
+                >
+                  {tzFixing ? 'Trying again…' : 'Try again'}
+                </button>
+              )}
+              {tzError && <div className="small">{tzError}</div>}
+            </>
+          )}
         </div>
       )}
 

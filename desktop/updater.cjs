@@ -4,11 +4,22 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const http = require('node:http');
+const https = require('node:https');
+const crypto = require('node:crypto');
 const { execFile, execFileSync, spawn } = require('node:child_process');
 
 const NODE_DIRS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 const GIT_TIMEOUT = 15000;
 const NPM_TIMEOUT = 240000;
+const NODE_DIST_URL = 'https://nodejs.org/dist';
+// Keep equal to MIN_TZ_DATA in server/clock.js. The tests check that they match.
+const MIN_TZ_DATA = '2026e';
+const INDEX_TIMEOUT = 30000;
+const DOWNLOAD_TIMEOUT = 60000;
+const TAR_TIMEOUT = 180000;
+const MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024;
+const MAX_TEXT_BYTES = 8 * 1024 * 1024;
 
 function shellPath(extraDirs = []) {
   const current = (process.env.PATH || '').split(':').filter(Boolean);
@@ -107,8 +118,8 @@ function probeNode(file) {
 }
 
 function compareVersions(a, b) {
-  const left = String(a || '').split('.').map(Number);
-  const right = String(b || '').split('.').map(Number);
+  const left = String(a || '').replace(/^v/i, '').split('.').map(Number);
+  const right = String(b || '').replace(/^v/i, '').split('.').map(Number);
   for (let i = 0; i < 3; i++) {
     const x = left[i] || 0;
     const y = right[i] || 0;
@@ -125,17 +136,30 @@ function tzRank(value) {
   return Number(match[1]) * 100000 + letters;
 }
 
-function findNode() {
+function findNode(options = {}) {
   const home = os.homedir();
   const override = process.env.LIFE_OS_NODE;
-  const candidates = [
+  const candidates = [];
+  const managedDir = options && options.managedDir;
+  if (managedDir) {
+    try {
+      const versions = fs
+        .readdirSync(managedDir)
+        .filter((name) => /^v\d+\.\d+\.\d+$/.test(name))
+        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+      for (const version of versions) {
+        candidates.push(path.join(managedDir, version, 'bin', 'node'));
+      }
+    } catch {}
+  }
+  candidates.push(
     override,
     '/opt/homebrew/bin/node',
     '/usr/local/bin/node',
     '/opt/homebrew/opt/node/bin/node',
     path.join(home, '.volta', 'bin', 'node'),
-    path.join(home, '.local', 'bin', 'node'),
-  ];
+    path.join(home, '.local', 'bin', 'node')
+  );
   try {
     const nvm = path.join(home, '.nvm', 'versions', 'node');
     const versions = fs.readdirSync(nvm).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
@@ -153,8 +177,9 @@ function findNode() {
     seen.add(real);
     const info = probeNode(file);
     if (!info) continue;
-    // An explicit LIFE_OS_NODE choice wins when it works.
-    if (file === override) return file;
+    // An explicit LIFE_OS_NODE choice wins when it works. Callers can ask to
+    // look for another Node that already has current time zone data.
+    if (file === override && !(options && options.ignoreOverride)) return file;
     // Otherwise pick the newest time zone data first, then the newest Node.
     const tzDiff = best ? tzRank(info.tz) - tzRank(best.tz) : 1;
     if (!best || tzDiff > 0 || (tzDiff === 0 && compareVersions(info.version, best.version) > 0)) {
@@ -162,6 +187,383 @@ function findNode() {
     }
   }
   return best ? best.file : null;
+}
+
+// ---------- automatic Node.js download ----------
+
+// GET a small text file (the version list or the checksum list).
+function getText(url, options = {}) {
+  const { allowHttp = false, redirects = 5 } = options;
+  return new Promise((resolve, reject) => {
+    let target;
+    try {
+      target = new URL(url);
+    } catch {
+      reject(new Error('The Node.js link is not valid.'));
+      return;
+    }
+    if (target.protocol !== 'https:' && !(allowHttp && target.protocol === 'http:')) {
+      reject(new Error('The Node.js link is not secure.'));
+      return;
+    }
+    const client = target.protocol === 'http:' ? http : https;
+    const req = client.get(target, { headers: { 'User-Agent': 'Life-OS' } }, (res) => {
+      const status = res.statusCode || 0;
+      if (status >= 300 && status < 400 && res.headers.location) {
+        res.resume();
+        if (redirects <= 0) {
+          reject(new Error('nodejs.org redirected too many times.'));
+          return;
+        }
+        let next;
+        try {
+          next = new URL(res.headers.location, target).toString();
+        } catch {
+          reject(new Error('nodejs.org sent a bad link.'));
+          return;
+        }
+        getText(next, { allowHttp, redirects: redirects - 1 }).then(resolve, reject);
+        return;
+      }
+      if (status !== 200) {
+        res.resume();
+        reject(new Error(`nodejs.org answered with code ${status}.`));
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      res.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > MAX_TEXT_BYTES) {
+          req.destroy();
+          reject(new Error('nodejs.org sent a reply that is too large.'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      res.on('error', reject);
+    });
+    req.setTimeout(INDEX_TIMEOUT, () => req.destroy(new Error('nodejs.org took too long to answer.')));
+    req.on('error', reject);
+  });
+}
+
+// Save a file from nodejs.org to disk. Reports download percent now and then.
+function downloadFile(url, dest, options = {}) {
+  const { allowHttp = false, redirects = 5, onProgress } = options;
+  return new Promise((resolve, reject) => {
+    let target;
+    try {
+      target = new URL(url);
+    } catch {
+      reject(new Error('The Node.js download link is not valid.'));
+      return;
+    }
+    if (target.protocol !== 'https:' && !(allowHttp && target.protocol === 'http:')) {
+      reject(new Error('The Node.js download link is not secure.'));
+      return;
+    }
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      try {
+        fs.unlinkSync(dest);
+      } catch {}
+      reject(err);
+    };
+    const client = target.protocol === 'http:' ? http : https;
+    const req = client.get(target, { headers: { 'User-Agent': 'Life-OS' } }, (res) => {
+      const status = res.statusCode || 0;
+      if (status >= 300 && status < 400 && res.headers.location) {
+        res.resume();
+        if (redirects <= 0) {
+          fail(new Error('nodejs.org redirected too many times.'));
+          return;
+        }
+        let next;
+        try {
+          next = new URL(res.headers.location, target).toString();
+        } catch {
+          fail(new Error('nodejs.org sent a bad link.'));
+          return;
+        }
+        settled = true;
+        downloadFile(next, dest, { allowHttp, redirects: redirects - 1, onProgress }).then(
+          resolve,
+          reject
+        );
+        return;
+      }
+      if (status !== 200) {
+        res.resume();
+        fail(new Error(`nodejs.org answered with code ${status}.`));
+        return;
+      }
+      const total = Number(res.headers['content-length'] || 0);
+      let received = 0;
+      let nextReport = 10;
+      const out = fs.createWriteStream(dest);
+      const abort = (err) => {
+        try {
+          req.destroy();
+        } catch {}
+        try {
+          res.destroy();
+        } catch {}
+        try {
+          out.destroy();
+        } catch {}
+        fail(err);
+      };
+      res.on('data', (chunk) => {
+        received += chunk.length;
+        if (received > MAX_DOWNLOAD_BYTES) {
+          abort(new Error('The Node.js download is too large.'));
+          return;
+        }
+        if (total > 0 && onProgress) {
+          const pct = Math.min(100, Math.floor((received / total) * 100));
+          if (pct >= nextReport) {
+            nextReport = pct + 10;
+            onProgress(pct);
+          }
+        }
+      });
+      res.on('error', abort);
+      res.on('aborted', () => abort(new Error('The Node.js download stopped early.')));
+      out.on('error', abort);
+      out.on('finish', () => {
+        if (settled) return;
+        settled = true;
+        resolve({ bytes: received });
+      });
+      res.pipe(out);
+    });
+    req.setTimeout(DOWNLOAD_TIMEOUT, () => req.destroy(new Error('The Node.js download took too long.')));
+    req.on('error', fail);
+  });
+}
+
+function latestLtsFrom(index) {
+  let best = null;
+  for (const entry of Array.isArray(index) ? index : []) {
+    if (!entry || typeof entry.version !== 'string' || !entry.lts) continue;
+    if (!/^v\d+\.\d+\.\d+$/.test(entry.version)) continue;
+    if (!best || compareVersions(entry.version, best.version) > 0) best = entry;
+  }
+  return best;
+}
+
+async function fetchLatestLts(baseUrl = NODE_DIST_URL, options = {}) {
+  const text = await getText(`${String(baseUrl).replace(/\/+$/, '')}/index.json`, options);
+  let index;
+  try {
+    index = JSON.parse(text);
+  } catch {
+    throw new Error('nodejs.org sent a version list Life OS could not read.');
+  }
+  const best = latestLtsFrom(index);
+  if (!best) throw new Error('nodejs.org has no LTS version listed.');
+  return best;
+}
+
+// File name and index.json key for the Node.js tarball on this system.
+function nodeTarball(platform, arch, version) {
+  if (platform === 'darwin' && (arch === 'arm64' || arch === 'x64')) {
+    return { key: `osx-${arch}-tar`, name: `node-${version}-darwin-${arch}.tar.gz` };
+  }
+  if (platform === 'linux' && (arch === 'arm64' || arch === 'x64')) {
+    return { key: `linux-${arch}`, name: `node-${version}-linux-${arch}.tar.gz` };
+  }
+  return null;
+}
+
+function shasumFor(text, name) {
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const match = /^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$/.exec(line);
+    if (match && (match[2] === name || match[2].endsWith('/' + name))) return match[1].toLowerCase();
+  }
+  return '';
+}
+
+function sha256File(file) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(file);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+function extractArchive(archive, dest) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'tar',
+      ['-xzf', archive, '-C', dest, '--strip-components=1'],
+      { timeout: TAR_TIMEOUT, maxBuffer: 2 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (err) {
+          const detail = String(stderr || err.message || '').trim().split('\n').slice(-1)[0];
+          reject(new Error(`Life OS could not unpack Node.js.${detail ? ` ${detail}` : ''}`));
+          return;
+        }
+        resolve();
+      }
+    );
+  });
+}
+
+function cleanupOldNodes(managedDir, keepVersion) {
+  try {
+    for (const name of fs.readdirSync(managedDir)) {
+      if (name === keepVersion || name.startsWith('.')) continue;
+      if (/^v\d+\.\d+\.\d+$/.test(name)) {
+        fs.rmSync(path.join(managedDir, name), { recursive: true, force: true });
+      }
+    }
+  } catch {}
+}
+
+// Remove partial downloads and unpack folders left by a stopped copy.
+function cleanupStaleNodes(managedDir) {
+  try {
+    for (const name of fs.readdirSync(managedDir)) {
+      if (name.startsWith('.')) fs.rmSync(path.join(managedDir, name), { recursive: true, force: true });
+    }
+  } catch {}
+}
+
+// Pick a Node that has current time zone data. When no such Node is found,
+// get the newest LTS version from nodejs.org and keep it in userData/node.
+// Returns { nodeBin, version, tz, downloaded, current, error }. nodeBin is
+// null only when no working Node exists and the download failed too.
+async function ensureCurrentNode(options = {}) {
+  const userDataDir = options.userDataDir;
+  if (!userDataDir) throw new Error('Life OS needs a folder to keep Node.js.');
+  const managedDir = options.managedDir || path.join(userDataDir, 'node');
+  const baseUrl = options.baseUrl || NODE_DIST_URL;
+  const platform = options.platform || process.platform;
+  const arch = options.arch || process.arch;
+  const allowHttp = Boolean(options.allowHttp);
+  const onStep = options.onStep || (() => {});
+  const onLog = options.onLog || (() => {});
+  const find = options.findNode || findNode;
+  const probe = options.probeNode || probeNode;
+  const needRank = tzRank(MIN_TZ_DATA);
+
+  const bestNow = (ignoreOverride = false) => {
+    const file = find({ managedDir, ignoreOverride });
+    return file ? probe(file) : null;
+  };
+  const okNode = (info) => info && tzRank(info.tz) >= needRank;
+  const answer = (info, extra = {}) => ({
+    nodeBin: info ? info.file : null,
+    version: info ? info.version : '',
+    tz: info ? info.tz : '',
+    downloaded: false,
+    current: okNode(info),
+    error: null,
+    ...extra,
+  });
+
+  const first = bestNow();
+  if (okNode(first)) return answer(first);
+  // An old LIFE_OS_NODE choice gives way to a current Node already on disk.
+  const firstOther = bestNow(true);
+  if (okNode(firstOther)) return answer(firstOther);
+
+  let failure = null;
+  let part = '';
+  let tempDir = '';
+  try {
+    onStep('Getting the newest Node.js…');
+    const lts = await fetchLatestLts(baseUrl, { allowHttp });
+    const tarball = nodeTarball(platform, arch, lts.version);
+    if (!tarball) throw new Error(`Life OS cannot get Node.js for ${platform} ${arch}.`);
+    if (Array.isArray(lts.files) && !lts.files.includes(tarball.key)) {
+      throw new Error(`Node.js ${lts.version} has no download for this Mac.`);
+    }
+
+    const finalDir = path.join(managedDir, lts.version);
+    const finalBin = path.join(finalDir, 'bin', 'node');
+    if (fs.existsSync(finalBin)) {
+      const here = probe(finalBin);
+      if (okNode(here)) {
+        cleanupOldNodes(managedDir, lts.version);
+        cleanupStaleNodes(managedDir);
+        return answer(here);
+      }
+      if (here) {
+        throw new Error(`Node.js ${lts.version} has old time zone data (${here.tz || 'unknown'}).`);
+      }
+      // A broken copy is replaced with a fresh download.
+      fs.rmSync(finalDir, { recursive: true, force: true });
+    }
+
+    fs.mkdirSync(managedDir, { recursive: true });
+    cleanupStaleNodes(managedDir);
+    part = path.join(managedDir, `.${tarball.name}.${process.pid}.part`);
+    onLog(`Downloading ${tarball.name} from nodejs.org`);
+    await downloadFile(`${String(baseUrl).replace(/\/+$/, '')}/${lts.version}/${tarball.name}`, part, {
+      allowHttp,
+      onProgress: (pct) => onStep(`Getting the newest Node.js… ${pct}%`),
+    });
+
+    onStep('Checking the Node.js download…');
+    const sums = await getText(
+      `${String(baseUrl).replace(/\/+$/, '')}/${lts.version}/SHASUMS256.txt`,
+      { allowHttp }
+    );
+    const expected = shasumFor(sums, tarball.name);
+    if (!expected) throw new Error('Life OS could not find the checksum for this Node.js file.');
+    const actual = await sha256File(part);
+    if (actual !== expected) throw new Error('The Node.js download did not match its checksum.');
+
+    onStep('Unpacking the newest Node.js…');
+    tempDir = path.join(managedDir, `.unpack-${lts.version}-${process.pid}`);
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.mkdirSync(tempDir, { recursive: true });
+    await extractArchive(part, tempDir);
+    const tempBin = path.join(tempDir, 'bin', 'node');
+    if (!fs.existsSync(tempBin)) throw new Error('The Node.js download did not hold a working copy.');
+    fs.chmodSync(tempBin, 0o755);
+    const unpacked = probe(tempBin);
+    if (!unpacked) throw new Error('The new Node.js could not start on this Mac.');
+    if (!okNode(unpacked)) {
+      throw new Error(`The newest Node.js still has old time zone data (${unpacked.tz || 'unknown'}).`);
+    }
+    fs.rmSync(finalDir, { recursive: true, force: true });
+    fs.renameSync(tempDir, finalDir);
+    tempDir = '';
+    const installed = probe(finalBin) || { ...unpacked, file: finalBin };
+    cleanupOldNodes(managedDir, lts.version);
+    onLog(`Using Node.js ${installed.version} (time zone data ${installed.tz}) at ${finalBin}`);
+    return answer(installed, { downloaded: true });
+  } catch (err) {
+    failure = String((err && err.message) || err);
+    onLog(`Could not get the newest Node.js: ${failure}`);
+  } finally {
+    if (part) {
+      try {
+        fs.unlinkSync(part);
+      } catch {}
+    }
+    if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+
+  const fallback = first || firstOther;
+  if (fallback) return answer(fallback, { error: failure });
+  return {
+    nodeBin: null,
+    version: '',
+    tz: '',
+    downloaded: false,
+    current: false,
+    error: failure,
+  };
 }
 
 function isRepo(dir) {
@@ -293,4 +695,18 @@ function isShellChange(files) {
   return (files || []).some((file) => SHELL_FILES.includes(file));
 }
 
-module.exports = { shellPath, childEnv, findNode, findRepoRoot, pullUpdates, isShellChange };
+module.exports = {
+  shellPath,
+  childEnv,
+  findNode,
+  findRepoRoot,
+  pullUpdates,
+  isShellChange,
+  ensureCurrentNode,
+  MIN_TZ_DATA,
+  tzRank,
+  compareVersions,
+  shasumFor,
+  latestLtsFrom,
+  nodeTarball,
+};

@@ -18,7 +18,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
-const { childEnv, findNode, findRepoRoot, pullUpdates, isShellChange } = require('./updater.cjs');
+const { childEnv, ensureCurrentNode, findRepoRoot, pullUpdates, isShellChange } = require('./updater.cjs');
 const { MIN_WIDTH, MIN_HEIGHT, loadWindowState, saveWindowState } = require('./window-state.cjs');
 const { buildMenu } = require('./menu.cjs');
 const { splashUrl, errorPageUrl } = require('./pages.cjs');
@@ -407,6 +407,42 @@ async function performUpdateCheck() {
   }
 }
 
+// Get a newer Node.js and start the local server with it again. Used by the
+// Try again button in Settings when the time zone warning shows.
+async function fixTimeZone() {
+  if (updating || starting) return { ok: false };
+  if (quitting || !win) return { ok: false };
+  updating = true;
+  let serverStopped = false;
+  try {
+    const info = await ensureCurrentNode({
+      userDataDir: app.getPath('userData'),
+      onLog: (line) => log('node:', line),
+    });
+    if (!info.nodeBin || !info.current) {
+      log('Time zone fix did not find a current Node.js:', info.error || 'no Node.js');
+      return { ok: false };
+    }
+    await stopServer();
+    serverStopped = true;
+    errorTail = '';
+    context = { ...context, nodeBin: info.nodeBin };
+    const target = `http://127.0.0.1:${PORT}`;
+    startServer(context.repoRoot, info.nodeBin);
+    await waitForServer(target);
+    if (quitting || !win) return { ok: true };
+    log('Current Node.js ready. Loading', target, 'with', info.nodeBin);
+    loadPage(target);
+    return { ok: true };
+  } catch (err) {
+    log('Time zone fix failed:', String((err && err.message) || err).replace(/\n+/g, ' | '));
+    if (serverStopped) fail(err);
+    return { ok: false };
+  } finally {
+    updating = false;
+  }
+}
+
 async function checkForUpdates() {
   const { status } = await performUpdateCheck();
   if (quitting || !win) return;
@@ -640,6 +676,10 @@ function setupIpc() {
     if (!win || event.sender !== win.webContents) return { status: 'error' };
     return performUpdateCheck();
   });
+  ipcMain.handle('life-os:fix-time-zone', (event) => {
+    if (!win || event.sender !== win.webContents) return { ok: false };
+    return fixTimeZone();
+  });
   ipcMain.handle('life-os:choose-photo-folder', async (event, current) => {
     if (!win || event.sender !== win.webContents) return { canceled: true, path: '' };
     const fallback = app.getPath('pictures');
@@ -780,13 +820,32 @@ async function openApp() {
       appDir: path.join(__dirname, '..'),
     });
 
-    const nodeBin = findNode();
+    // Use a Node with current time zone data. When this Mac's Node is old or
+    // missing, Life OS gets the newest LTS version from nodejs.org by itself.
+    const nodeInfo = await ensureCurrentNode({
+      userDataDir: app.getPath('userData'),
+      onStep: (text) => setSplashStatus(text),
+      onLog: (line) => log('node:', line),
+    });
+    if (quitting || !win) return;
+
+    const nodeBin = nodeInfo.nodeBin;
     if (!nodeBin) {
-      throw new Error('Life OS needs Node.js 22.13 or newer. Install the LTS version from nodejs.org, then open Life OS again.');
+      throw new Error(
+        'Life OS needs Node.js 22.13 or newer. Life OS tried to get the newest LTS version from nodejs.org for you, but could not. Check your internet connection, then open Life OS again.' +
+          (nodeInfo.error ? `\n\n${nodeInfo.error}` : '')
+      );
     }
 
     context = { repoRoot, nodeBin };
-    log('Repo:', repoRoot || 'not found', '| Node:', nodeBin);
+    log(
+      'Repo:',
+      repoRoot || 'not found',
+      '| Node:',
+      nodeBin,
+      `(${nodeInfo.version || 'unknown version'}, time zone data ${nodeInfo.tz || 'unknown'})`,
+      nodeInfo.error ? `| Node.js update failed: ${nodeInfo.error}` : ''
+    );
 
     let shellUpdated = false;
     const updateResult = await pullUpdates(repoRoot, nodeBin, {
