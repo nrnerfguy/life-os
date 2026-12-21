@@ -52,6 +52,22 @@ export function allHabitMap() {
   return Object.fromEntries(allHabits().map((habit) => [habit.key, habit]));
 }
 
+// Habit list for Settings, with live tick counts and whether each one can be
+// deleted. Only habits the user added can be deleted.
+export function habitSettingsPayload() {
+  const counts = Object.fromEntries(
+    db
+      .prepare('SELECT habit, COUNT(*) AS n FROM track_ticks GROUP BY habit')
+      .all()
+      .map((row) => [row.habit, row.n])
+  );
+  return allHabits().map((habit) => ({
+    ...habit,
+    ticks: counts[habit.key] || 0,
+    deletable: CUSTOM_KEY_RE.test(habit.key),
+  }));
+}
+
 // Put the original list back. Used on first run and when an old backup (made
 // before the list could change) is restored.
 export function resetHabitsToDefault() {
@@ -133,6 +149,31 @@ export function saveHabitList(raw) {
     updates.forEach((row, index) => {
       update.run(row.label, row.group, index, row.hidden ? 1 : 0, row.key);
     });
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {}
+    throw err;
+  }
+  return allHabits();
+}
+
+// Delete a habit the user added, along with every tick it collected. Built-in
+// habits stay; hide them instead so old history is never lost by a mistake.
+export function deleteHabit(key) {
+  const habitKey = String(key ?? '').trim();
+  if (!CUSTOM_KEY_RE.test(habitKey)) {
+    throw new HabitError('Only habits you added can be deleted. Hide this one instead.', 400);
+  }
+  const row = db.prepare('SELECT key FROM daily_habits WHERE key = ?').get(habitKey);
+  if (!row) {
+    throw new HabitError('That habit was not found. It may already be deleted.', 404);
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('DELETE FROM track_ticks WHERE habit = ?').run(habitKey);
+    db.prepare('DELETE FROM daily_habits WHERE key = ?').run(habitKey);
     db.exec('COMMIT');
   } catch (err) {
     try {

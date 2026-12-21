@@ -884,6 +884,15 @@ a:focus-visible,
   background: #dcebe2;
 }
 
+.btn.danger {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: #8f2a22;
+}
+
 .btn.small {
   padding: 6px 12px;
   font-size: 0.82rem;
@@ -2740,6 +2749,46 @@ a.next-up-title:hover {
 
 .habit-row-hidden .muted.small {
   font-size: 0.8rem;
+}
+
+.habit-delete-btn {
+  color: var(--danger);
+}
+
+.habit-delete-btn:hover:not(:disabled) {
+  background: #fbeeec;
+  border-color: #efc9c4;
+}
+
+.habit-confirm {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.habit-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.habit-confirm-title {
+  margin: 0;
+  font-weight: 650;
+}
+
+.habit-confirm-text {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+.habit-confirm .row {
+  margin-top: 4px;
+}
+
+.habit-confirm .btn.ghost {
+  background: #ffffff;
 }
 
 .habit-add-form {

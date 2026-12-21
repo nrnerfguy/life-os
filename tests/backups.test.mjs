@@ -244,6 +244,67 @@ test('habit edits reject empty names and keep fixed habits', () => {
   assert.equal(stretch.locked, false);
 });
 
+test('deleting a custom habit removes its ticks and keeps history safe', () => {
+  cleanTables();
+  db.prepare('INSERT INTO track_ticks (habit, date) VALUES (?, ?)').run('wake_up', '2026-12-20');
+  habitConfig.addHabit({ label: 'Stretch', group: 'night' });
+  const custom = habitConfig.allHabits().find((habit) => habit.label === 'Stretch');
+  db.prepare('INSERT INTO track_ticks (habit, date) VALUES (?, ?)').run(custom.key, '2026-12-20');
+  db.prepare('INSERT INTO track_ticks (habit, date) VALUES (?, ?)').run(custom.key, '2026-12-19');
+  const beforeDelete = backups.buildExportData();
+  const settingsBefore = habitConfig.habitSettingsPayload();
+  assert.equal(settingsBefore.find((habit) => habit.key === custom.key).ticks, 2);
+  assert.equal(settingsBefore.find((habit) => habit.key === custom.key).deletable, true);
+  assert.equal(settingsBefore.find((habit) => habit.key === 'wake_up').ticks, 1);
+  assert.equal(settingsBefore.find((habit) => habit.key === 'wake_up').deletable, false);
+
+  const remaining = habitConfig.deleteHabit(custom.key);
+  assert.equal(remaining.length, 15);
+  assert.equal(remaining.some((habit) => habit.key === custom.key), false);
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS n FROM track_ticks WHERE habit = ?').get(custom.key).n,
+    0
+  );
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM track_ticks').get().n, 1);
+  const settingsAfter = habitConfig.habitSettingsPayload();
+  assert.equal(settingsAfter.length, 15);
+  assert.equal(settingsAfter.some((habit) => habit.key === custom.key), false);
+
+  // Built-in habits and unknown keys cannot be deleted.
+  assert.throws(
+    () => habitConfig.deleteHabit('wake_up'),
+    (err) => err.status === 400 && /Only habits you added/.test(err.message)
+  );
+  assert.throws(
+    () => habitConfig.deleteHabit(custom.key),
+    (err) => err.status === 404 && /not found/.test(err.message)
+  );
+  assert.throws(() => habitConfig.deleteHabit('custom_000000000000'), /not found/);
+  assert.throws(() => habitConfig.deleteHabit(''), /Only habits you added/);
+
+  // A backup made after the delete has no trace of the habit or its ticks.
+  const afterDelete = backups.buildExportData();
+  assert.equal(afterDelete.habits.length, 15);
+  assert.equal(afterDelete.habit_ticks.length, 1);
+  assert.doesNotThrow(() => backups.previewBackup(afterDelete));
+
+  // A backup made before the delete still brings the habit and its ticks back.
+  backups.restoreBackup(beforeDelete);
+  const restored = habitConfig.allHabits();
+  assert.equal(restored.length, 16);
+  assert.equal(restored.find((habit) => habit.key === custom.key).label, 'Stretch');
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS n FROM track_ticks WHERE habit = ?').get(custom.key).n,
+    2
+  );
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM track_ticks').get().n, 3);
+
+  // Deleting again works, and a new habit still lands at the end.
+  habitConfig.deleteHabit(custom.key);
+  const added = habitConfig.addHabit({ label: 'Read', group: 'morning' });
+  assert.equal(added[added.length - 1].label, 'Read');
+});
+
 test('habit setup and weekly reviews are saved, checked, and restored', () => {
   cleanTables();
   db.prepare('INSERT INTO track_ticks (habit, date) VALUES (?, ?)').run('wake_up', '2026-12-20');

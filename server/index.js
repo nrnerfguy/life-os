@@ -11,6 +11,8 @@ import {
   allHabitMap,
   saveHabitList,
   addHabit,
+  deleteHabit,
+  habitSettingsPayload,
   HabitError,
 } from './habitConfig.js';
 import {
@@ -335,13 +337,13 @@ app.delete('/api/todos/:id', (req, res) => {
 // ---------- habit list settings ----------
 
 app.get('/api/habits', (req, res) => {
-  res.json({ groups: GROUPS, habits: allHabits() });
+  res.json({ groups: GROUPS, habits: habitSettingsPayload() });
 });
 
 app.post('/api/habits', (req, res) => {
   try {
     addHabit({ label: req.body?.label, group: req.body?.group });
-    res.json({ groups: GROUPS, habits: allHabits() });
+    res.json({ groups: GROUPS, habits: habitSettingsPayload() });
   } catch (err) {
     if (err instanceof HabitError) {
       return res.status(err.status || 400).json({ error: err.message });
@@ -354,13 +356,26 @@ app.post('/api/habits', (req, res) => {
 app.put('/api/habits', (req, res) => {
   try {
     saveHabitList(req.body?.habits);
-    res.json({ groups: GROUPS, habits: allHabits() });
+    res.json({ groups: GROUPS, habits: habitSettingsPayload() });
   } catch (err) {
     if (err instanceof HabitError) {
       return res.status(err.status || 400).json({ error: err.message });
     }
     console.error('Habit save failed:', err);
     res.status(500).json({ error: 'Could not save the habits. Try again.' });
+  }
+});
+
+app.delete('/api/habits/:key', (req, res) => {
+  try {
+    deleteHabit(req.params.key);
+    res.json({ groups: GROUPS, habits: habitSettingsPayload() });
+  } catch (err) {
+    if (err instanceof HabitError) {
+      return res.status(err.status || 400).json({ error: err.message });
+    }
+    console.error('Habit delete failed:', err);
+    res.status(500).json({ error: 'Could not delete the habit. Try again.' });
   }
 });
 

@@ -8,11 +8,14 @@ function blankRow(habit) {
     group: habit.group,
     hidden: Boolean(habit.hidden),
     locked: Boolean(habit.locked),
+    ticks: Math.max(0, Number(habit.ticks) || 0),
+    deletable: Boolean(habit.deletable),
   };
 }
 
 // Rename, reorder, hide and add daily habits. Ticks stay on the habit key, so
-// a rename or a short break never removes old records.
+// a rename or a short break never removes old records. A habit the user added
+// can be deleted, with a clear warning that its ticks go too.
 export default function HabitsSettingsCard() {
   const [groups, setGroups] = useState([]);
   const [habits, setHabits] = useState(null);
@@ -20,6 +23,8 @@ export default function HabitsSettingsCard() {
   const [newGroup, setNewGroup] = useState('morning');
   const [saving, setSaving] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [confirmKey, setConfirmKey] = useState('');
+  const [deleting, setDeleting] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
@@ -62,6 +67,7 @@ export default function HabitsSettingsCard() {
     // Fixed habits keep their place, so a normal habit cannot jump past them.
     if (!neighbor || neighbor.locked) return;
     setMessage('');
+    setConfirmKey('');
     setHabits((current) => {
       const next = [...current];
       const from = next.findIndex((habit) => habit.key === key);
@@ -87,6 +93,7 @@ export default function HabitsSettingsCard() {
         habits: habits.map(({ key, label, group, hidden }) => ({ key, label, group, hidden })),
       });
       apply(result);
+      setConfirmKey('');
       setMessage('Habits saved.');
     } catch (err) {
       setError(err.message);
@@ -125,6 +132,110 @@ export default function HabitsSettingsCard() {
     }
   }
 
+  function askDelete(key) {
+    setMessage('');
+    setError('');
+    setConfirmKey(key);
+  }
+
+  async function removeHabit(key) {
+    if (deleting) return;
+    setDeleting(true);
+    setError('');
+    setMessage('');
+    try {
+      const result = await api.del(`/habits/${encodeURIComponent(key)}`);
+      setGroups(result.groups || []);
+      // Keep unsaved edits and order on the other rows.
+      setHabits((current) => current.filter((habit) => habit.key !== key));
+      setConfirmKey('');
+      setMessage('Habit deleted.');
+    } catch (err) {
+      setError(err.message);
+      setConfirmKey('');
+      // Pull the latest list so a stale row does not block the next save.
+      try {
+        apply(await api.get('/habits'));
+      } catch {}
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  function cancelDelete(key) {
+    setConfirmKey('');
+    // Put focus back on the row's Delete button after the warning closes.
+    requestAnimationFrame(() => {
+      const button = document.querySelector(`button[data-delete-key="${key}"]`);
+      if (button) button.focus();
+    });
+  }
+
+  function deleteWarning(habit) {
+    const count = habit.ticks || 0;
+    if (count === 0) {
+      return 'This habit has no ticks yet. A backup from before the delete can still bring it back.';
+    }
+    return `This removes the habit and its ${count} ${
+      count === 1 ? 'tick' : 'ticks'
+    }. It will not count on past days any more. A backup from before the delete can still bring it back.`;
+  }
+
+  function deleteButton(habit) {
+    return (
+      <button
+        type="button"
+        className="btn ghost small habit-delete-btn"
+        onClick={() => askDelete(habit.key)}
+        disabled={saving || deleting}
+        aria-label={`Delete ${habit.label}`}
+        data-delete-key={habit.key}
+      >
+        Delete
+      </button>
+    );
+  }
+
+  function confirmBlock(habit) {
+    const count = habit.ticks || 0;
+    return (
+      <li
+        className="alert habit-confirm"
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && !deleting) {
+            event.preventDefault();
+            event.stopPropagation();
+            cancelDelete(habit.key);
+          }
+        }}
+      >
+        <div className="habit-confirm-body" role="alert">
+          <p className="habit-confirm-title">Delete “{habit.label}”?</p>
+          <p className="habit-confirm-text">{deleteWarning(habit)}</p>
+        </div>
+        <div className="row wrap">
+          <button
+            type="button"
+            className="btn danger small"
+            onClick={() => removeHabit(habit.key)}
+            disabled={deleting}
+          >
+            {deleting ? 'Deleting…' : count === 0 ? 'Delete habit' : 'Delete habit and its ticks'}
+          </button>
+          <button
+            type="button"
+            className="btn ghost small"
+            onClick={() => cancelDelete(habit.key)}
+            disabled={deleting}
+            autoFocus
+          >
+            Cancel
+          </button>
+        </div>
+      </li>
+    );
+  }
+
   if (!habits) {
     return (
       <section className="card">
@@ -147,8 +258,9 @@ export default function HabitsSettingsCard() {
     <section className="card habit-settings">
       <h2>Habits</h2>
       <p className="muted">
-        Rename, reorder, hide or add daily habits. Hidden habits keep their old ticks and stop
-        counting until you show them again. Plan, Complete Task #1–#3 and Daily Photo stay fixed.
+        Rename, reorder, hide or add daily habits. You can delete a habit you added, but its
+        ticks are removed too. Hidden habits keep their old ticks and stop counting until you
+        show them again. Plan, Complete Task #1–#3 and Daily Photo stay fixed.
       </p>
       <form className="stack-form" onSubmit={save}>
         {groups.map((group) => {
@@ -164,88 +276,96 @@ export default function HabitsSettingsCard() {
                   const canUp = !habit.locked && Boolean(prev) && !prev.locked;
                   const canDown = !habit.locked && Boolean(next) && !next.locked;
                   return (
-                  <li className={`habit-row ${habit.locked ? 'is-locked' : ''}`} key={habit.key}>
-                    {habit.locked ? (
-                      <>
-                        <span className="habit-name-fixed">{habit.label}</span>
-                        <span className="tag">Fixed</span>
-                      </>
-                    ) : (
-                      <>
-                        <input
-                          value={habit.label}
-                          maxLength={60}
-                          onChange={(e) => patch(habit.key, { label: e.target.value })}
-                          aria-label={`Name for ${habit.label || 'habit'}`}
-                          disabled={saving}
-                        />
-                        <select
-                          value={habit.group}
-                          onChange={(e) => patch(habit.key, { group: e.target.value })}
-                          aria-label={`Group for ${habit.label || 'habit'}`}
-                          disabled={saving}
-                        >
-                          {groups.map((option) => (
-                            <option key={option.key} value={option.key}>
-                              {option.label}
-                            </option>
-                          ))}
-                        </select>
-                        <div className="habit-row-actions">
-                          <button
-                            type="button"
-                            className="btn ghost small"
-                            onClick={() => move(habit.key, -1)}
-                            disabled={saving || !canUp}
-                            aria-label={`Move ${habit.label} up`}
-                            title="Move up"
-                          >
-                            ↑
-                          </button>
-                          <button
-                            type="button"
-                            className="btn ghost small"
-                            onClick={() => move(habit.key, 1)}
-                            disabled={saving || !canDown}
-                            aria-label={`Move ${habit.label} down`}
-                            title="Move down"
-                          >
-                            ↓
-                          </button>
-                          <button
-                            type="button"
-                            className="btn ghost small"
-                            onClick={() => patch(habit.key, { hidden: true })}
-                            disabled={saving}
-                            aria-label={`Hide ${habit.label}`}
-                          >
-                            Hide
-                          </button>
-                        </div>
-                      </>
-                    )}
-                  </li>
+                    <React.Fragment key={habit.key}>
+                      <li className={`habit-row ${habit.locked ? 'is-locked' : ''}`}>
+                        {habit.locked ? (
+                          <>
+                            <span className="habit-name-fixed">{habit.label}</span>
+                            <span className="tag">Fixed</span>
+                          </>
+                        ) : (
+                          <>
+                            <input
+                              value={habit.label}
+                              maxLength={60}
+                              onChange={(e) => patch(habit.key, { label: e.target.value })}
+                              aria-label={`Name for ${habit.label || 'habit'}`}
+                              disabled={saving || deleting}
+                            />
+                            <select
+                              value={habit.group}
+                              onChange={(e) => patch(habit.key, { group: e.target.value })}
+                              aria-label={`Group for ${habit.label || 'habit'}`}
+                              disabled={saving || deleting}
+                            >
+                              {groups.map((option) => (
+                                <option key={option.key} value={option.key}>
+                                  {option.label}
+                                </option>
+                              ))}
+                            </select>
+                            <div className="habit-row-actions">
+                              <button
+                                type="button"
+                                className="btn ghost small"
+                                onClick={() => move(habit.key, -1)}
+                                disabled={saving || deleting || !canUp}
+                                aria-label={`Move ${habit.label} up`}
+                                title="Move up"
+                              >
+                                ↑
+                              </button>
+                              <button
+                                type="button"
+                                className="btn ghost small"
+                                onClick={() => move(habit.key, 1)}
+                                disabled={saving || deleting || !canDown}
+                                aria-label={`Move ${habit.label} down`}
+                                title="Move down"
+                              >
+                                ↓
+                              </button>
+                              <button
+                                type="button"
+                                className="btn ghost small"
+                                onClick={() => patch(habit.key, { hidden: true })}
+                                disabled={saving || deleting}
+                                aria-label={`Hide ${habit.label}`}
+                              >
+                                Hide
+                              </button>
+                              {habit.deletable && deleteButton(habit)}
+                            </div>
+                          </>
+                        )}
+                      </li>
+                      {confirmKey === habit.key && confirmBlock(habit)}
+                    </React.Fragment>
                   );
                 })}
               </ul>
               {hidden.length > 0 && (
                 <ul className="habit-rows habit-hidden-rows" aria-label={`Hidden habits in ${group.label}`}>
                   {hidden.map((habit) => (
-                    <li className="habit-row habit-row-hidden" key={habit.key}>
-                      <span className="habit-name-fixed">{habit.label}</span>
-                      <span className="muted small">Hidden</span>
-                      <div className="habit-row-actions">
-                        <button
-                          type="button"
-                          className="btn ghost small"
-                          onClick={() => patch(habit.key, { hidden: false })}
-                          disabled={saving}
-                          aria-label={`Show ${habit.label}`}
-                        >
-                          Show
-                        </button>
-                      </div>
-                    </li>
+                    <React.Fragment key={habit.key}>
+                      <li className="habit-row habit-row-hidden">
+                        <span className="habit-name-fixed">{habit.label}</span>
+                        <span className="muted small">Hidden</span>
+                        <div className="habit-row-actions">
+                          <button
+                            type="button"
+                            className="btn ghost small"
+                            onClick={() => patch(habit.key, { hidden: false })}
+                            disabled={saving || deleting}
+                            aria-label={`Show ${habit.label}`}
+                          >
+                            Show
+                          </button>
+                          {habit.deletable && deleteButton(habit)}
+                        </div>
+                      </li>
+                      {confirmKey === habit.key && confirmBlock(habit)}
+                    </React.Fragment>
                   ))}
                 </ul>
               )}
@@ -253,7 +373,7 @@ export default function HabitsSettingsCard() {
           );
         })}
         <div className="row wrap">
-          <button className="btn primary" type="submit" disabled={saving}>
+          <button className="btn primary" type="submit" disabled={saving || deleting}>
             {saving ? 'Saving…' : 'Save habits'}
           </button>
           {message && (
@@ -292,7 +412,7 @@ export default function HabitsSettingsCard() {
               </option>
             ))}
           </select>
-          <button className="btn soft" type="submit" disabled={adding || !newLabel.trim()}>
+          <button className="btn soft" type="submit" disabled={adding || deleting || !newLabel.trim()}>
             {adding ? 'Adding…' : 'Add habit'}
           </button>
         </div>
