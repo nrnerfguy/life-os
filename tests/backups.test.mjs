@@ -29,6 +29,7 @@ test('export leaves out secrets and keeps new fields', () => {
   cleanTables();
   setSetting('notion_token', 'secret-notion');
   setSetting('google_client_secret', 'secret-google');
+  setSetting('auth_secret', 'secret-auth');
   setSetting('photo_folder', '/tmp/photos-test');
   setSetting('photo_reminder_enabled', '1');
   setSetting('photo_reminder_time', '21:15');
@@ -62,12 +63,14 @@ test('export leaves out secrets and keeps new fields', () => {
   assert.ok(keys.includes('photo_reminder_time'));
   assert.ok(!keys.includes('notion_token'));
   assert.ok(!keys.includes('google_client_secret'));
+  assert.ok(!keys.includes('auth_secret'));
   assert.ok(!keys.includes('photo_reminder_last_sent'));
 });
 
 test('preview and restore replace data, keep secrets, and save a safety copy', () => {
   cleanTables();
   setSetting('notion_token', 'old-secret');
+  setSetting('auth_secret', 'old-auth-secret');
   db.prepare('INSERT INTO track_ticks (habit, date) VALUES (?, ?)').run('wake_up', '2026-12-18');
   db.prepare('INSERT INTO day_plans (date, slot, title, done) VALUES (?, ?, ?, ?)').run(
     '2026-12-18',
@@ -117,6 +120,7 @@ test('preview and restore replace data, keep secrets, and save a safety copy', (
   assert.equal(safety.todos.length, 2);
   assert.equal(safety.recipes[0].image_file, 'aaaaaaaaaaaaaaaa.png');
   assert.equal(getSetting('notion_token'), 'old-secret');
+  assert.equal(getSetting('auth_secret'), 'old-auth-secret');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM todos').get().n, 1);
   assert.equal(db.prepare('SELECT text FROM todos').get().text, 'Backup todo');
   assert.equal(db.prepare('SELECT due_date FROM todos').get().due_date, '2026-12-24');

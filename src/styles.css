@@ -2806,6 +2806,71 @@ a.next-up-title:hover {
   flex: 1 1 200px;
 }
 
+/* ---------- sign in ---------- */
+
+.auth-boot {
+  min-height: 100vh;
+  background: var(--bg);
+}
+
+.login-page {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 28px 20px calc(28px + env(safe-area-inset-bottom));
+  background: var(--bg);
+}
+
+.login-card {
+  width: 100%;
+  max-width: 410px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  padding: 34px 32px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  box-shadow: 0 24px 50px -36px rgba(17, 19, 17, 0.35);
+  animation: rise-in 0.45s var(--ease-out) backwards;
+}
+
+.login-brand {
+  padding: 0;
+  font-size: 1.32rem;
+}
+
+.login-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.login-title {
+  font-size: 2rem;
+  line-height: 1.08;
+}
+
+.login-sub {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.96rem;
+}
+
+.login-submit {
+  width: 100%;
+  padding: 12px 18px;
+  margin-top: 2px;
+}
+
+@media (max-width: 560px) {
+  .login-card {
+    padding: 28px 22px 24px;
+    border-radius: 20px;
+  }
+}
+
 /* ---------- responsive ---------- */
 
 @media (max-width: 1050px) {

@@ -3,6 +3,16 @@ import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import {
+  authRequired,
+  clearLoginFailures,
+  clearSessionCookie,
+  loginWaitSeconds,
+  passwordMatches,
+  recordLoginFailure,
+  sessionValid,
+  setSessionCookie,
+} from './auth.js';
 import { db, dataDir, getSetting, setSetting, deleteSetting } from './db.js';
 import { GROUPS, isValidDate, shiftDate, weekStartFor } from './habits.js';
 import {
@@ -65,6 +75,51 @@ if (parentPid > 0) {
 
 const app = express();
 app.use(express.json({ limit: '10mb' }));
+
+// ---------- password gate for a website copy ----------
+
+// Set LIFEOS_PASSWORD to ask for a password before any data loads. Without it,
+// the local app stays open, so the Mac app needs no sign-in.
+if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
+if (authRequired() && String(process.env.LIFEOS_PASSWORD).length < 12) {
+  console.warn('LIFEOS_PASSWORD is short. Use at least 12 characters on a website.');
+}
+
+app.get('/api/auth/status', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ required: authRequired(), signedIn: sessionValid(req) });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!authRequired()) return res.json({ ok: true });
+  const ip = String(req.ip || 'unknown');
+  if (loginWaitSeconds(ip) > 0) {
+    return res.status(429).json({ error: 'Too many tries. Wait 15 minutes and try again.' });
+  }
+  const password = req.body?.password;
+  if (typeof password !== 'string' || !passwordMatches(password)) {
+    recordLoginFailure(ip);
+    return res.status(401).json({ error: 'That password is not right.' });
+  }
+  clearLoginFailures(ip);
+  setSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
+// Every other API call needs the browser session when the password is on.
+app.use('/api', (req, res, next) => {
+  if (!req.path.startsWith('/recipe-images/')) res.setHeader('Cache-Control', 'no-store');
+  if (sessionValid(req)) return next();
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(401).json({ error: 'Sign in first.' });
+});
 
 const badDate = (res) => res.status(400).json({ error: 'Bad date.' });
 

@@ -139,6 +139,8 @@ function startServer(repoRoot, nodeBin) {
     HOST: '127.0.0.1',
     LIFE_OS_PARENT_PID: String(process.pid),
     DATA_DIR: dataFolder(),
+    // The desktop app listens on this Mac only, so it never uses the website password gate.
+    LIFEOS_PASSWORD: '',
   };
 
   let entry;

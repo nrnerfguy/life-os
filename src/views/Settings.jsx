@@ -57,7 +57,7 @@ function dayLabel(dateStr) {
   });
 }
 
-export default function Settings() {
+export default function Settings({ hosted = false, onSignOut }) {
   const [settings, setSettings] = useState(null);
   const [token, setToken] = useState('');
   const [pageTitle, setPageTitle] = useState('Workout Weight');
@@ -825,15 +825,40 @@ export default function Settings() {
         )}
       </section>
 
+      {hosted && (
+        <section className="card">
+          <h2>Password</h2>
+          <p className="muted">
+            This Life OS site asks for your password before it shows any data. Your browser stays
+            signed in for 30 days, or until you sign out.
+          </p>
+          <div className="row wrap">
+            <button type="button" className="btn ghost" onClick={onSignOut}>
+              Sign out
+            </button>
+          </div>
+        </section>
+      )}
+
       <section className="card">
         <h2>About</h2>
-        <p className="muted small">
-          Life OS keeps your records in a local data folder on this Mac. The desktop app stores it
-          at <code>~/Library/Application Support/Life OS/data</code>, with daily backups in the{' '}
-          <code>backups</code> folder inside it. No account is needed. Only workout weights and
-          reps go to Notion, and Life OS only reads your Google Calendar for the Dashboard
-          preview. Each one works only after you connect it yourself.
-        </p>
+        {hosted ? (
+          <p className="muted small">
+            Life OS keeps your records in the data folder on its server. It saves a backup file
+            each day in the <code>backups</code> folder inside it. No account is needed beyond
+            your site password. Only workout weights and reps go to Notion, and Life OS only
+            reads your Google Calendar for the Dashboard preview. Each one works only after you
+            connect it yourself.
+          </p>
+        ) : (
+          <p className="muted small">
+            Life OS keeps your records in a local data folder on this Mac. The desktop app stores
+            it at <code>~/Library/Application Support/Life OS/data</code>, with daily backups in
+            the <code>backups</code> folder inside it. No account is needed. Only workout weights
+            and reps go to Notion, and Life OS only reads your Google Calendar for the Dashboard
+            preview. Each one works only after you connect it yourself.
+          </p>
+        )}
       </section>
     </div>
   );

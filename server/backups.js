@@ -15,6 +15,7 @@ import {
 
 export const BACKUP_VERSION = 6;
 const SECRET_PREFIXES = ['notion_', 'google_'];
+const SECRET_KEYS = new Set(['auth_secret']);
 const TRANSIENT_SETTINGS = new Set([
   'photo_reminder_last_sent',
   'auto_backup_last_date',
@@ -42,11 +43,13 @@ function isSafeSetting(key) {
     typeof key === 'string' &&
     key.length > 0 &&
     !SECRET_PREFIXES.some((prefix) => key.startsWith(prefix)) &&
+    !SECRET_KEYS.has(key) &&
     !TRANSIENT_SETTINGS.has(key)
   );
 }
 
-// The Notion token, Google credentials and Google tokens never go into a backup file.
+// The Notion token, Google credentials, Google tokens and the sign-in secret never
+// go into a backup file.
 export function exportableSettings() {
   return db
     .prepare('SELECT key, value FROM settings ORDER BY key')

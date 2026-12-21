@@ -14,6 +14,9 @@ async function request(path, opts = {}) {
     data = null;
   }
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/auth/')) {
+      window.dispatchEvent(new Event('life-os-sign-in-needed'));
+    }
     throw new Error(data?.error || `Request failed (${res.status})`);
   }
   return data;

@@ -5,6 +5,8 @@ import Workouts from './views/Workouts.jsx';
 import Recipes from './views/Recipes.jsx';
 import Settings from './views/Settings.jsx';
 import ErrorCard from './ErrorCard.jsx';
+import Login from './Login.jsx';
+import BrandMark from './BrandMark.jsx';
 import { api, timeZoneName } from './api.js';
 import {
   IconToday,
@@ -21,18 +23,6 @@ const TABS = [
   { id: 'recipes', label: 'Recipes', icon: IconRecipe, View: Recipes },
   { id: 'settings', label: 'Settings', icon: IconSettings, View: Settings },
 ];
-
-// The Life OS app icon as a small tile: day ring with a check mark.
-function BrandMark() {
-  return (
-    <svg className="brand-mark" width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" focusable="false">
-      <rect className="brand-tile" x="0.5" y="0.5" width="27" height="27" rx="6.5" />
-      <circle className="brand-track" cx="14" cy="14" r="8" />
-      <path className="brand-arc" d="M14 6A8 8 0 1 1 6 14" />
-      <path className="brand-check" d="M10.3 14.2l2.6 2.6 4.8-5.2" />
-    </svg>
-  );
-}
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -73,20 +63,55 @@ function savedTab() {
 
 export default function App() {
   const [tab, setTab] = useState(savedTab);
+  const [auth, setAuth] = useState(null);
   const active = TABS.find((t) => t.id === tab) || TABS[0];
   const Current = active.View;
+  const hosted = Boolean(auth && auth.required);
+  const open = Boolean(auth && (!auth.required || auth.signedIn));
+
+  // A website copy with LIFEOS_PASSWORD asks for a password first. The Mac app
+  // has no password, so this check passes and the app opens as usual.
+  useEffect(() => {
+    let live = true;
+    api
+      .get('/auth/status')
+      .then((status) => {
+        if (!live) return;
+        setAuth({
+          required: Boolean(status && status.required),
+          signedIn: Boolean(status && status.signedIn),
+        });
+      })
+      .catch(() => {
+        // If the server cannot answer, let the views show their own error cards.
+        if (live) setAuth({ required: false, signedIn: true });
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  // If a request finds an ended session, go back to the sign-in screen.
+  useEffect(() => {
+    const needsSignIn = () => {
+      setAuth((prev) => (prev && prev.required ? { required: true, signedIn: false } : prev));
+    };
+    window.addEventListener('life-os-sign-in-needed', needsSignIn);
+    return () => window.removeEventListener('life-os-sign-in-needed', needsSignIn);
+  }, []);
 
   useEffect(() => {
     try {
       window.localStorage.setItem(TAB_KEY, tab);
     } catch {}
     window.scrollTo(0, 0);
-    document.title = `${active.label} · Life OS`;
-  }, [tab]);
+    if (open) document.title = `${active.label} · Life OS`;
+  }, [tab, open, active.label]);
 
   // Ask the server when the Daily Photo reminder is due, then show one Mac
   // notification for the day. The server tracks the day in the Mac's time zone.
   useEffect(() => {
+    if (!open) return undefined;
     if (!window.lifeOS || typeof window.lifeOS.showNotification !== 'function') {
       return undefined;
     }
@@ -117,7 +142,21 @@ export default function App() {
       clearInterval(timer);
       window.removeEventListener('focus', checkReminder);
     };
-  }, []);
+  }, [open]);
+
+  async function signOut() {
+    try {
+      await api.post('/auth/logout', {});
+    } catch {}
+    setAuth({ required: true, signedIn: false });
+  }
+
+  if (!auth) {
+    return <div className="auth-boot" aria-busy="true" aria-label="Loading" />;
+  }
+  if (!open) {
+    return <Login onSignedIn={() => setAuth({ required: true, signedIn: true })} />;
+  }
 
   return (
     <div className="shell">
@@ -143,13 +182,17 @@ export default function App() {
           })}
         </nav>
         <div className="sidebar-foot">
-          <p>Your tracker stays on this Mac. Workout weights also sync with your Notion page.</p>
+          <p>
+            {hosted
+              ? 'Your tracker stays on your private server. Workout weights also sync with your Notion page.'
+              : 'Your tracker stays on this Mac. Workout weights also sync with your Notion page.'}
+          </p>
         </div>
       </aside>
 
       <main className="main">
         <ErrorBoundary key={tab}>
-          <Current goTo={setTab} />
+          <Current goTo={setTab} hosted={hosted} onSignOut={signOut} />
         </ErrorBoundary>
       </main>
 

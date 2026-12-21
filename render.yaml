@@ -1,0 +1,28 @@
+# Deploy Life OS as a password-protected website on Render.
+# The data lives on a persistent disk, so Render needs a paid web service.
+# Set LIFEOS_PASSWORD when Render asks for it. Changing it later signs out old sessions.
+services:
+  - type: web
+    name: life-os
+    runtime: node
+    plan: starter
+    region: oregon
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: 24.22.1
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATA_DIR
+        value: /data
+      - key: LIFE_PHOTO_DIR
+        value: /data/photos
+      - key: TRUST_PROXY
+        value: "1"
+      - key: LIFEOS_PASSWORD
+        sync: false
+    disk:
+      name: life-os-data
+      mountPath: /data
+      sizeGB: 1
