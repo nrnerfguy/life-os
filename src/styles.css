@@ -2864,11 +2864,85 @@ a.next-up-title:hover {
   margin-top: 2px;
 }
 
+.login-code-input {
+  letter-spacing: 0.34em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.login-code-input::placeholder {
+  letter-spacing: 0.2em;
+  font-weight: 500;
+}
+
 @media (max-width: 560px) {
   .login-card {
     padding: 28px 22px 24px;
     border-radius: 20px;
   }
+}
+
+/* ---------- phone sign-in code (Mac app Settings) ---------- */
+
+.device-code {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 18px;
+  background: var(--green-soft);
+  border: 1px solid #cfe3d6;
+  border-radius: 16px;
+  padding: 18px 22px;
+}
+
+.device-code-digits {
+  font-family: var(--font-display);
+  font-size: clamp(2.1rem, 7vw, 2.6rem);
+  font-weight: 600;
+  line-height: 1.05;
+  letter-spacing: 0.1em;
+  color: var(--green-deep);
+  font-variant-numeric: tabular-nums;
+}
+
+.device-code-timer {
+  color: var(--green-deep);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.device-code-setup {
+  border-top: 1px solid var(--line-soft);
+  padding-top: 12px;
+}
+
+.device-code-setup summary {
+  cursor: pointer;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--green-deep);
+  width: fit-content;
+  border-radius: 6px;
+}
+
+.device-code-setup summary:focus-visible {
+  outline: 2px solid var(--green-bright);
+  outline-offset: 2px;
+}
+
+.device-code-setup[open] summary {
+  margin-bottom: 8px;
+}
+
+.device-code-secret-row {
+  margin-top: 10px;
+}
+
+.device-code-secret {
+  flex: 1 1 220px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.86rem;
+  letter-spacing: 0.06em;
 }
 
 /* ---------- responsive ---------- */

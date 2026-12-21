@@ -7,6 +7,11 @@ import {
   authRequired,
   clearLoginFailures,
   clearSessionCookie,
+  codeMatches,
+  codeSecretValid,
+  codeStatus,
+  codeStepOn,
+  ensureLocalCodeSecret,
   loginWaitSeconds,
   passwordMatches,
   recordLoginFailure,
@@ -84,10 +89,15 @@ if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
 if (authRequired() && String(process.env.LIFEOS_PASSWORD).length < 12) {
   console.warn('LIFEOS_PASSWORD is short. Use at least 12 characters on a website.');
 }
+if (codeStepOn() && !codeSecretValid()) {
+  console.warn(
+    'LIFEOS_CODE_SECRET is not valid. Copy the secret again from Life OS on your Mac (Settings → Phone sign-in code).'
+  );
+}
 
 app.get('/api/auth/status', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ required: authRequired(), signedIn: sessionValid(req) });
+  res.json({ required: authRequired(), signedIn: sessionValid(req), codeRequired: codeStepOn() });
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -97,10 +107,22 @@ app.post('/api/auth/login', (req, res) => {
   if (loginWaitSeconds(ip) > 0) {
     return res.status(429).json({ error: 'Too many tries. Wait 15 minutes and try again.' });
   }
+  if (codeStepOn() && !codeSecretValid()) {
+    return res.status(503).json({
+      error:
+        'The sign-in code is not set up on the server. Copy LIFEOS_CODE_SECRET again from Life OS on your Mac.',
+    });
+  }
   const password = req.body?.password;
   if (typeof password !== 'string' || !passwordMatches(password)) {
     recordLoginFailure(ip);
     return res.status(401).json({ error: 'That password is not right.' });
+  }
+  if (codeStepOn() && !codeMatches(req.body?.code)) {
+    recordLoginFailure(ip);
+    return res
+      .status(401)
+      .json({ error: 'That code is not right. Open Life OS on your Mac for the new code.' });
   }
   clearLoginFailures(ip);
   setSessionCookie(req, res);
@@ -111,6 +133,17 @@ app.post('/api/auth/logout', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   clearSessionCookie(req, res);
   res.json({ ok: true });
+});
+
+// The Mac app shows the 6-digit sign-in code here. This route answers only when
+// the website gate is off (the local app on this Mac). The website never serves
+// the code, even to a signed-in browser.
+app.get('/api/device-code', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (authRequired()) return res.status(404).json({ error: 'Not found.' });
+  const secret = ensureLocalCodeSecret();
+  const state = codeStatus(secret);
+  res.json({ secret, code: state.code, secondsLeft: state.secondsLeft });
 });
 
 // Every other API call needs the browser session when the password is on.

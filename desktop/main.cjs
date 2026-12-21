@@ -141,6 +141,7 @@ function startServer(repoRoot, nodeBin) {
     DATA_DIR: dataFolder(),
     // The desktop app listens on this Mac only, so it never uses the website password gate.
     LIFEOS_PASSWORD: '',
+    LIFEOS_CODE_SECRET: '',
   };
 
   let entry;

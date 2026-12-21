@@ -80,11 +80,12 @@ export default function App() {
         setAuth({
           required: Boolean(status && status.required),
           signedIn: Boolean(status && status.signedIn),
+          codeRequired: Boolean(status && status.codeRequired),
         });
       })
       .catch(() => {
         // If the server cannot answer, let the views show their own error cards.
-        if (live) setAuth({ required: false, signedIn: true });
+        if (live) setAuth({ required: false, signedIn: true, codeRequired: false });
       });
     return () => {
       live = false;
@@ -94,7 +95,11 @@ export default function App() {
   // If a request finds an ended session, go back to the sign-in screen.
   useEffect(() => {
     const needsSignIn = () => {
-      setAuth((prev) => (prev && prev.required ? { required: true, signedIn: false } : prev));
+      setAuth((prev) =>
+        prev && prev.required
+          ? { required: true, signedIn: false, codeRequired: Boolean(prev.codeRequired) }
+          : prev
+      );
     };
     window.addEventListener('life-os-sign-in-needed', needsSignIn);
     return () => window.removeEventListener('life-os-sign-in-needed', needsSignIn);
@@ -148,14 +153,29 @@ export default function App() {
     try {
       await api.post('/auth/logout', {});
     } catch {}
-    setAuth({ required: true, signedIn: false });
+    setAuth((prev) => ({
+      required: true,
+      signedIn: false,
+      codeRequired: Boolean(prev && prev.codeRequired),
+    }));
   }
 
   if (!auth) {
     return <div className="auth-boot" aria-busy="true" aria-label="Loading" />;
   }
   if (!open) {
-    return <Login onSignedIn={() => setAuth({ required: true, signedIn: true })} />;
+    return (
+      <Login
+        codeRequired={Boolean(auth.codeRequired)}
+        onSignedIn={() =>
+          setAuth({
+            required: true,
+            signedIn: true,
+            codeRequired: Boolean(auth.codeRequired),
+          })
+        }
+      />
+    );
   }
 
   return (
@@ -192,7 +212,12 @@ export default function App() {
 
       <main className="main">
         <ErrorBoundary key={tab}>
-          <Current goTo={setTab} hosted={hosted} onSignOut={signOut} />
+          <Current
+            goTo={setTab}
+            hosted={hosted}
+            codeRequired={Boolean(auth.codeRequired)}
+            onSignOut={signOut}
+          />
         </ErrorBoundary>
       </main>
 

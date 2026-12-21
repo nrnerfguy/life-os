@@ -3,6 +3,7 @@ import { api, timeZoneName } from '../api.js';
 import Loading from '../Loading.jsx';
 import GoogleSettingsCard from '../GoogleSettingsCard.jsx';
 import HabitsSettingsCard from '../HabitsSettingsCard.jsx';
+import PhoneCodeCard from '../PhoneCodeCard.jsx';
 
 const UPDATE_NOTES = {
   current: { kind: 'ok', text: 'Life OS is up to date.' },
@@ -57,7 +58,7 @@ function dayLabel(dateStr) {
   });
 }
 
-export default function Settings({ hosted = false, onSignOut }) {
+export default function Settings({ hosted = false, codeRequired = false, onSignOut }) {
   const [settings, setSettings] = useState(null);
   const [token, setToken] = useState('');
   const [pageTitle, setPageTitle] = useState('Workout Weight');
@@ -786,6 +787,8 @@ export default function Settings({ hosted = false, onSignOut }) {
         )}
       </section>
 
+      {!hosted && <PhoneCodeCard />}
+
       {!hosted && (
       <section className="card">
         <h2>Updates</h2>
@@ -834,8 +837,9 @@ export default function Settings({ hosted = false, onSignOut }) {
         <section className="card">
           <h2>Password</h2>
           <p className="muted">
-            This Life OS site asks for your password before it shows any data. Your browser stays
-            signed in for 30 days, or until you sign out.
+            {codeRequired
+              ? 'This Life OS site asks for your password and the 6-digit code from Life OS on your Mac before it shows any data. Your browser stays signed in for 1 year, or until you sign out.'
+              : 'This Life OS site asks for your password before it shows any data. Your browser stays signed in for 1 year, or until you sign out.'}
           </p>
           <div className="row wrap">
             <button type="button" className="btn ghost" onClick={onSignOut}>
@@ -851,8 +855,9 @@ export default function Settings({ hosted = false, onSignOut }) {
           <p className="muted small">
             Life OS keeps your records in the data folder on its server. It saves a backup file
             each day in the <code>backups</code> folder inside it. No account is needed beyond
-            your site password. Only workout weights and reps go to Notion, and Notion works
-            only after you connect it yourself.
+            your {codeRequired ? 'site password and the code from your Mac' : 'site password'}. Only
+            workout weights and reps go to Notion, and Notion works only after you connect it
+            yourself.
           </p>
         ) : (
           <p className="muted small">

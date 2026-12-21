@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { getSetting, setSetting } from './db.js';
 
 export const SESSION_COOKIE = 'lifeos_session';
-const SESSION_DAYS = 30;
+const SESSION_DAYS = 365;
 const SESSION_MAX_AGE = SESSION_DAYS * 24 * 60 * 60;
 const MAX_FAILURES = 8;
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
@@ -138,4 +138,130 @@ export function recordLoginFailure(ip) {
 
 export function clearLoginFailures(ip) {
   failures.delete(ip);
+}
+
+// ---------- 6-digit code step ----------
+// When LIFEOS_CODE_SECRET is set on the website, sign-in also needs the 6-digit
+// code that Life OS shows on the Mac. Both sides make the same 30-second code
+// (RFC 6238) from the shared secret. The website never shows the code.
+
+const CODE_STEP_SECONDS = 30;
+const CODE_WINDOW_STEPS = 1;
+const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+export function encodeBase32(buffer) {
+  let bits = 0;
+  let value = 0;
+  let text = '';
+  for (const byte of buffer) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      text += BASE32[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) text += BASE32[(value << (5 - bits)) & 31];
+  return text;
+}
+
+export function decodeBase32(text) {
+  const clean = String(text ?? '')
+    .toUpperCase()
+    .replace(/[\s-]/g, '')
+    .replace(/=+$/, '');
+  if (!clean || !/^[A-Z2-7]+$/.test(clean)) return null;
+  let bits = 0;
+  let value = 0;
+  const bytes = [];
+  for (const ch of clean) {
+    value = (value << 5) | BASE32.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return bytes.length ? Buffer.from(bytes) : null;
+}
+
+function codeAtStep(key, step) {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(step));
+  const mac = crypto.createHmac('sha1', key).update(counter).digest();
+  const offset = mac[mac.length - 1] & 15;
+  const number =
+    ((mac[offset] & 127) << 24) |
+    ((mac[offset + 1] & 255) << 16) |
+    ((mac[offset + 2] & 255) << 8) |
+    (mac[offset + 3] & 255);
+  return String(number % 1000000).padStart(6, '0');
+}
+
+function stepFor(nowMs) {
+  return Math.floor(nowMs / 1000 / CODE_STEP_SECONDS);
+}
+
+// The code for one moment. The Mac app shows this, and tests use fixed moments.
+export function codeAt(secret, nowMs = Date.now()) {
+  const key = decodeBase32(secret);
+  if (!key) return '';
+  return codeAtStep(key, stepFor(nowMs));
+}
+
+export function codeStatus(secret, nowMs = Date.now()) {
+  const key = decodeBase32(secret);
+  if (!key) return { code: '', secondsLeft: 0 };
+  const seconds = Math.floor(nowMs / 1000);
+  return {
+    code: codeAtStep(key, Math.floor(seconds / CODE_STEP_SECONDS)),
+    secondsLeft: CODE_STEP_SECONDS - (seconds % CODE_STEP_SECONDS),
+  };
+}
+
+// The website asks for the code only when it also has a password. The Mac app
+// has no password, so the code step stays off there.
+export function codeStepOn() {
+  return authRequired() && String(process.env.LIFEOS_CODE_SECRET || '').trim().length > 0;
+}
+
+export function codeSecretValid() {
+  return Boolean(decodeBase32(process.env.LIFEOS_CODE_SECRET || ''));
+}
+
+function sameText(a, b) {
+  const left = Buffer.from(String(a), 'utf8');
+  const right = Buffer.from(String(b), 'utf8');
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+
+// Accept spaces or dashes in the typed code. The step before and after also pass,
+// so a small clock difference between the Mac and the server does not lock you out.
+export function codeMatches(input, nowMs = Date.now()) {
+  const key = decodeBase32(process.env.LIFEOS_CODE_SECRET || '');
+  const given = String(input ?? '').replace(/[\s-]/g, '');
+  if (!key || !/^\d{6}$/.test(given)) return false;
+  const step = stepFor(nowMs);
+  let ok = false;
+  for (let shift = -CODE_WINDOW_STEPS; shift <= CODE_WINDOW_STEPS; shift += 1) {
+    if (sameText(codeAtStep(key, step + shift), given)) ok = true;
+  }
+  return ok;
+}
+
+// ---------- code secret for the Mac app ----------
+// The Mac app keeps this secret in its local data file and shows the 6-digit
+// code. Copy the same secret to the website as LIFEOS_CODE_SECRET. The secret
+// stays out of backup files.
+
+export function localCodeSecret() {
+  return String(getSetting('device_code_secret') || '');
+}
+
+export function ensureLocalCodeSecret() {
+  const current = localCodeSecret();
+  if (decodeBase32(current)) return current;
+  const secret = encodeBase32(crypto.randomBytes(20));
+  setSetting('device_code_secret', secret);
+  return secret;
 }
