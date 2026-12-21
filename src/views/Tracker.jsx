@@ -8,8 +8,16 @@ import { IconNote } from '../icons.jsx';
 
 const RANGES = [7, 30, 90];
 const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
-// Phone layout: the narrow shell, or a phone turned to landscape.
-const PHONE_QUERY = '(max-width: 900px), (max-width: 960px) and (max-height: 500px)';
+// The phone web app only: touch screens up to 960 px wide, so the Mac app never matches.
+const PHONE_QUERY = '(pointer: coarse) and (max-width: 960px)';
+
+function phoneNow() {
+  try {
+    return window.matchMedia(PHONE_QUERY).matches;
+  } catch {
+    return false;
+  }
+}
 
 function monthLabel(month) {
   const [y, m] = month.split('-').map(Number);
@@ -134,28 +142,23 @@ export default function Tracker({ hosted = false }) {
   const [range, setRange] = useState(30);
   const [progress, setProgress] = useState(null);
   const [progressError, setProgressError] = useState('');
-  // On a phone the progress charts start folded so the habit list stays short.
-  const [progressOpen, setProgressOpen] = useState(() => {
-    try {
-      return !window.matchMedia(PHONE_QUERY).matches;
-    } catch {
-      return true;
-    }
-  });
+  // Match the phone web app, never the Mac app.
+  const [isPhone, setIsPhone] = useState(phoneNow);
+  const [progressOpen, setProgressOpen] = useState(() => !phoneNow());
 
   // Show a failed action near the user, not at the top of a long page.
   useEffect(() => {
-    if (!error) return;
+    if (!error || !isPhone) return;
     const alert = errorRef.current;
     if (alert && typeof alert.scrollIntoView === 'function') {
       alert.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
-  }, [error]);
+  }, [error, isPhone]);
 
   // Bring the plan editor into view when it opens from a scrolled list.
   const planEditorDate = planEditor?.date || '';
   useEffect(() => {
-    if (!planEditorDate) return undefined;
+    if (!isPhone || !planEditorDate) return undefined;
     const form = planFormRef.current;
     if (!form) return undefined;
     const frame = requestAnimationFrame(() => {
@@ -165,9 +168,9 @@ export default function Tracker({ hosted = false }) {
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [planEditorDate]);
+  }, [isPhone, planEditorDate]);
 
-  // Keep the fold in step with the layout when a phone turns to landscape.
+  // Keep the phone layout in step if the screen turns or changes width.
   useEffect(() => {
     let mq;
     try {
@@ -175,7 +178,11 @@ export default function Tracker({ hosted = false }) {
     } catch {
       return undefined;
     }
-    const onChange = () => setProgressOpen(!mq.matches);
+    const onChange = () => {
+      const phone = mq.matches;
+      setIsPhone(phone);
+      setProgressOpen(!phone);
+    };
     if (mq.addEventListener) mq.addEventListener('change', onChange);
     else if (mq.addListener) mq.addListener(onChange);
     return () => {
@@ -382,7 +389,7 @@ export default function Tracker({ hosted = false }) {
     if (next > currentMonth) return;
     setLoadError('');
     setMonth(next);
-    setSelected(next === currentMonth ? today : lastDayOfMonth(next));
+    setSelected(next === currentMonth ? today : isPhone ? lastDayOfMonth(next) : null);
     setPlanEditor(null);
     closeNoteTip();
     setError('');
@@ -501,14 +508,17 @@ export default function Tracker({ hosted = false }) {
     const turningOn = !doneLookup.get(date)?.has(key);
     if (turningOn) popRef.current = cellKey;
     else if (popRef.current === cellKey) popRef.current = null;
-    applyLocalToggle(date, key, turningOn);
+    // The Mac app keeps its old flow: wait for the server reply, then refresh.
+    if (isPhone) applyLocalToggle(date, key, turningOn);
     try {
       await api.post('/tracker/toggle', { date, habit: key, tz: timeZoneName() });
       setVersion((v) => v + 1);
     } catch (err) {
-      applyLocalToggle(date, key, !turningOn);
+      if (isPhone) {
+        applyLocalToggle(date, key, !turningOn);
+        setPopped((current) => (current === cellKey ? '' : current));
+      }
       if (popRef.current === cellKey) popRef.current = null;
-      setPopped((current) => (current === cellKey ? '' : current));
       setError(err.message);
     } finally {
       setBusy('');
@@ -561,11 +571,111 @@ export default function Tracker({ hosted = false }) {
   const firstEmpty = planEditor
     ? planEditor.items.findIndex((value) => !value.trim())
     : -1;
-  const focusPlanIndex = firstEmpty === -1 ? 0 : firstEmpty;
+  const focusPlanIndex = isPhone && firstEmpty === -1 ? 0 : firstEmpty;
 
   const tipMeta = noteTip ? data.meta[noteTip.date] : null;
   const tipRating = metaRating(tipMeta);
   const tipNote = metaNote(tipMeta);
+
+  function renderProgress() {
+    return (
+      <>
+      <header className="progress-head">
+        <div className="progress-head-copy">
+          <h2 className="section-title">Progress</h2>
+          <p className="view-sub">
+            Percentages of the {data.total} daily tasks you complete, and how steady you are.
+          </p>
+        </div>
+        <div className="segmented" role="group" aria-label="Time range">
+          {RANGES.map((r) => (
+            <button
+              key={r}
+              type="button"
+              className={range === r ? 'on' : ''}
+              onClick={() => setRange(r)}
+              aria-pressed={range === r}
+            >
+              {r} days
+            </button>
+          ))}
+        </div>
+      </header>
+
+      {progressError && <div className="alert">{progressError}</div>}
+
+      {!progress ? (
+        <div className="card empty-card">
+          <p>Loading progress…</p>
+        </div>
+      ) : (
+        <>
+          <div className="stat-row">
+            <div className="stat">
+              <span className="stat-num">{progress.average}%</span>
+              <span className="stat-label">
+                Average day, last {progress.days.length}{' '}
+                {progress.days.length === 1 ? 'day' : 'days'}
+              </span>
+            </div>
+            <div className="stat">
+              <span className="stat-num">{progress.streak}</span>
+              <span className="stat-label">Day streak</span>
+            </div>
+            <div className="stat">
+              <span className="stat-num">{progress.trackedDays}</span>
+              <span className="stat-label">Days with a tick</span>
+            </div>
+            <div className="stat">
+              <span className="stat-num">{progress.perfectDays}</span>
+              <span className="stat-label">Perfect days (100%)</span>
+            </div>
+          </div>
+
+          <section className="card">
+            <div className="card-head">
+              <h2>Daily completion</h2>
+              <span className="hint hide-mobile">Each bar is one day. Hover for the numbers.</span>
+            </div>
+            <PctBars days={progress.days} />
+          </section>
+
+          <section className="card">
+            <div className="card-head">
+              <h2>Consistency by habit</h2>
+              <span className="hint">Share of days each task was done</span>
+            </div>
+            <div className="consistency">
+              {data.groups.map((group) => (
+                <div className="consistency-group" key={group.key}>
+                  <div className="consistency-title">{group.label}</div>
+                  {progress.habits
+                    .filter((habit) => habit.group === group.key)
+                    .map((habit) => (
+                      <div className="consistency-row" key={habit.key}>
+                        <span className="consistency-label">{habit.label}</span>
+                        <div
+                          className="consistency-track"
+                          role="img"
+                          aria-label={`${habit.label}: ${habit.pct}% of days`}
+                        >
+                          <div className="consistency-fill" style={{ width: `${habit.pct}%` }} />
+                        </div>
+                        <span className="consistency-num">{habit.pct}%</span>
+                        <span className="consistency-count">
+                          {habit.done}/{habit.possible}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              ))}
+            </div>
+          </section>
+        </>
+      )}
+      </>
+    );
+  }
 
   return (
     <div className="view">
@@ -1045,116 +1155,26 @@ export default function Tracker({ hosted = false }) {
         )}
       </section>
 
-      <details
-        className="progress-details"
-        open={progressOpen}
-        onToggle={(event) => {
-          const next = event.currentTarget.open;
-          if (next !== progressOpen) setProgressOpen(next);
-        }}
-      >
-        <summary className="progress-summary">
-          <span className="section-title">Progress</span>
-          <span className="progress-summary-hint">
-            {progress ? `${progress.average}% average · ${progress.streak} day streak` : 'Open'}
-          </span>
-        </summary>
-        <div className="progress-body">
-      <header className="progress-head">
-        <div className="progress-head-copy">
-          <h2 className="section-title">Progress</h2>
-          <p className="view-sub">
-            Percentages of the {data.total} daily tasks you complete, and how steady you are.
-          </p>
-        </div>
-        <div className="segmented" role="group" aria-label="Time range">
-          {RANGES.map((r) => (
-            <button
-              key={r}
-              type="button"
-              className={range === r ? 'on' : ''}
-              onClick={() => setRange(r)}
-              aria-pressed={range === r}
-            >
-              {r} days
-            </button>
-          ))}
-        </div>
-      </header>
-
-      {progressError && <div className="alert">{progressError}</div>}
-
-      {!progress ? (
-        <div className="card empty-card">
-          <p>Loading progress…</p>
-        </div>
+      {isPhone ? (
+        <details
+          className="progress-details"
+          open={progressOpen}
+          onToggle={(event) => {
+            const next = event.currentTarget.open;
+            if (next !== progressOpen) setProgressOpen(next);
+          }}
+        >
+          <summary className="progress-summary">
+            <span className="section-title">Progress</span>
+            <span className="progress-summary-hint">
+              {progress ? `${progress.average}% average · ${progress.streak} day streak` : 'Open'}
+            </span>
+          </summary>
+          <div className="progress-body">{renderProgress()}</div>
+        </details>
       ) : (
-        <>
-          <div className="stat-row">
-            <div className="stat">
-              <span className="stat-num">{progress.average}%</span>
-              <span className="stat-label">
-                Average day, last {progress.days.length}{' '}
-                {progress.days.length === 1 ? 'day' : 'days'}
-              </span>
-            </div>
-            <div className="stat">
-              <span className="stat-num">{progress.streak}</span>
-              <span className="stat-label">Day streak</span>
-            </div>
-            <div className="stat">
-              <span className="stat-num">{progress.trackedDays}</span>
-              <span className="stat-label">Days with a tick</span>
-            </div>
-            <div className="stat">
-              <span className="stat-num">{progress.perfectDays}</span>
-              <span className="stat-label">Perfect days (100%)</span>
-            </div>
-          </div>
-
-          <section className="card">
-            <div className="card-head">
-              <h2>Daily completion</h2>
-              <span className="hint hide-mobile">Each bar is one day. Hover for the numbers.</span>
-            </div>
-            <PctBars days={progress.days} />
-          </section>
-
-          <section className="card">
-            <div className="card-head">
-              <h2>Consistency by habit</h2>
-              <span className="hint">Share of days each task was done</span>
-            </div>
-            <div className="consistency">
-              {data.groups.map((group) => (
-                <div className="consistency-group" key={group.key}>
-                  <div className="consistency-title">{group.label}</div>
-                  {progress.habits
-                    .filter((habit) => habit.group === group.key)
-                    .map((habit) => (
-                      <div className="consistency-row" key={habit.key}>
-                        <span className="consistency-label">{habit.label}</span>
-                        <div
-                          className="consistency-track"
-                          role="img"
-                          aria-label={`${habit.label}: ${habit.pct}% of days`}
-                        >
-                          <div className="consistency-fill" style={{ width: `${habit.pct}%` }} />
-                        </div>
-                        <span className="consistency-num">{habit.pct}%</span>
-                        <span className="consistency-count">
-                          {habit.done}/{habit.possible}
-                        </span>
-                      </div>
-                    ))}
-                </div>
-              ))}
-            </div>
-          </section>
-        </>
+        renderProgress()
       )}
-        </div>
-      </details>
       {noteTip && tipMeta && (
         <div
           id="t-note-tip"
