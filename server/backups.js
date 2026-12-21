@@ -565,7 +565,22 @@ export function restoreBackup(data) {
     const writeRow = db.prepare(
       'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
     );
-    for (const row of backup.settings) writeRow.run(row.key, row.value);
+    // The automatic backup folder may be a Mac path. If that folder is not on this
+    // machine (for example, after a restore on the website), keep automatic backup
+    // off instead of showing an error about a folder that is not there.
+    const backupFolder = backup.settings.find((row) => row.key === 'auto_backup_folder');
+    let folderHere = false;
+    if (backupFolder && backupFolder.value) {
+      try {
+        folderHere = fs.statSync(backupFolder.value).isDirectory();
+      } catch {}
+    }
+    for (const row of backup.settings) {
+      if (!folderHere && (row.key === 'auto_backup_folder' || row.key === 'auto_backup_enabled')) {
+        continue;
+      }
+      writeRow.run(row.key, row.value);
+    }
 
     // The old run state belongs to the data that was just replaced. The next
     // timer check starts fresh with the restored folder choice.

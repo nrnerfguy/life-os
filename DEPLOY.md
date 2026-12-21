@@ -1,0 +1,44 @@
+# Put Life OS online (free)
+
+Use Railway's Free plan. It costs $0 a month and needs no credit card. Your site gets a
+`https://…up.railway.app` link and asks for a password before it shows any data.
+
+The Mac app does not change. It stays open with no password. The password starts only when the
+website has `LIFEOS_PASSWORD` set.
+
+## Steps
+
+1. Go to [railway.com](https://railway.com) and sign in with GitHub.
+2. Choose **New Project → Deploy from GitHub repo** and pick `life-os`. Railway uses the
+   `Dockerfile` in this repo to install, build and start the app.
+3. Add a volume: right-click the project canvas (or press ⌘K), choose **Volume**, connect it to
+   the service, and set the mount path to `/data`. This keeps your database and photos.
+4. Open the service → **Variables** and add:
+   - `LIFEOS_PASSWORD` = the password you want.
+
+   The Dockerfile already sets `HOST=0.0.0.0`, `DATA_DIR=/data`, `LIFE_PHOTO_DIR=/data/photos`
+   and `TRUST_PROXY=1`. Railway sets `PORT` itself.
+5. Open the service → **Settings → Networking → Generate Domain**. Copy the
+   `https://…up.railway.app` link.
+6. Open **Plans** and choose **Downgrade to Free** ($0, no card). A new account starts on a
+   30-day trial with a one-time $5 credit. If Railway does not show Free yet, choose it as soon
+   as the trial ends.
+7. Open the link on your iPhone. Sign in, then tap **Share → Add to Home Screen**.
+
+## Move your data
+
+1. On the Mac app: **Settings → Download backup**.
+2. On the website: **Settings → Restore backup** and pick that file.
+
+Backup files leave out your Notion token and Google connection details. Type the Notion secret
+again on the website. Google Calendar sign-in works on the Mac app only. Recipe photos and the
+Daily Photo folder stay on the Mac.
+
+## Good to know
+
+- The Free plan includes $5 of usage each month, 1 project, and one 0.5 GB volume. If the usage
+  runs out, the site stops until the next month. Your data stays.
+- Free services sleep after 5 to 10 minutes with no use and wake on the next visit. The first
+  visit can take a few seconds; reload if it does not open.
+- To change the password, edit `LIFEOS_PASSWORD` in Railway. Old browser sessions sign out.
+- The Mac app uses the same code with no password. Do not set `LIFEOS_PASSWORD` on the Mac.

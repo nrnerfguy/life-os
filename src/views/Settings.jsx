@@ -502,13 +502,15 @@ export default function Settings({ hosted = false, onSignOut }) {
           </div>
         )}
         <p className="hint">
-          The secret is stored only in the Life OS data folder on this Mac. Backup files leave it
-          out.
+          {hosted
+            ? 'The secret is stored in the data folder on this server. Backup files leave it out.'
+            : 'The secret is stored only in the Life OS data folder on this Mac. Backup files leave it out.'}
         </p>
       </section>
 
-      <GoogleSettingsCard />
+      {!hosted && <GoogleSettingsCard />}
 
+      {!hosted && (
       <section className="card">
         <h2>Daily Photo</h2>
         <p className="muted">
@@ -603,6 +605,7 @@ export default function Settings({ hosted = false, onSignOut }) {
           </div>
         )}
       </section>
+      )}
 
       <HabitsSettingsCard />
 
@@ -783,6 +786,7 @@ export default function Settings({ hosted = false, onSignOut }) {
         )}
       </section>
 
+      {!hosted && (
       <section className="card">
         <h2>Updates</h2>
         <p className="muted">
@@ -824,6 +828,7 @@ export default function Settings({ hosted = false, onSignOut }) {
           </p>
         )}
       </section>
+      )}
 
       {hosted && (
         <section className="card">
@@ -846,9 +851,8 @@ export default function Settings({ hosted = false, onSignOut }) {
           <p className="muted small">
             Life OS keeps your records in the data folder on its server. It saves a backup file
             each day in the <code>backups</code> folder inside it. No account is needed beyond
-            your site password. Only workout weights and reps go to Notion, and Life OS only
-            reads your Google Calendar for the Dashboard preview. Each one works only after you
-            connect it yourself.
+            your site password. Only workout weights and reps go to Notion, and Notion works
+            only after you connect it yourself.
           </p>
         ) : (
           <p className="muted small">

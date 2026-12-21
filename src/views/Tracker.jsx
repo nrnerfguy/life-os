@@ -81,7 +81,7 @@ function PctBars({ days }) {
   );
 }
 
-export default function Tracker() {
+export default function Tracker({ hosted = false }) {
   // The server sends today and the current month, so old time zone data in
   // the desktop window cannot pick the wrong day.
   const [month, setMonth] = useState('');
@@ -761,10 +761,20 @@ export default function Tracker() {
           </table>
         </div>
         <p className="hint">
-          Daily Photo ticks by itself when an image file for that day is in{' '}
-          <code>{data.photo.folder}</code>
-          {data.photo.exists ? '' : ' (the folder does not exist yet)'}. Days with a rating or
-          note show a small note icon in the Rating &amp; note row. Hover it to read them.
+          {hosted ? (
+            <>
+              Daily Photo needs the Mac app and its photo folder. Days with a rating or note show
+              a small note icon in the Rating &amp; note row. Hover it to read them.
+            </>
+          ) : (
+            <>
+              Daily Photo ticks by itself when an image file for that day is in{' '}
+              <code>{data.photo.folder}</code>
+              {data.photo.exists ? '' : ' (the folder does not exist yet)'}. Days with a rating
+              or note show a small note icon in the Rating &amp; note row. Hover it to read
+              them.
+            </>
+          )}
         </p>
       </section>
 

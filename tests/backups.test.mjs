@@ -499,3 +499,38 @@ test('auto backup writes the chosen folder each day and keeps 30 files', () => {
     fs.rmSync(outDir, { recursive: true, force: true });
   }
 });
+
+test('restore keeps auto backup only when its folder exists here', () => {
+  cleanTables();
+  db.prepare("DELETE FROM settings WHERE key LIKE 'auto_backup_%'").run();
+  const base = backups.buildExportData();
+  const missingFolder = path.join(os.tmpdir(), 'lifeos-no-such-folder-for-restore');
+  backups.restoreBackup({
+    ...base,
+    settings: [
+      ...base.settings,
+      { key: 'auto_backup_enabled', value: '1' },
+      { key: 'auto_backup_folder', value: missingFolder },
+    ],
+  });
+  assert.equal(getSetting('auto_backup_enabled'), null);
+  assert.equal(getSetting('auto_backup_folder'), null);
+
+  // A folder that is there comes back with its setting.
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lifeos-restore-backup-'));
+  try {
+    backups.restoreBackup({
+      ...base,
+      settings: [
+        ...base.settings,
+        { key: 'auto_backup_enabled', value: '1' },
+        { key: 'auto_backup_folder', value: outDir },
+      ],
+    });
+    assert.equal(getSetting('auto_backup_enabled'), '1');
+    assert.equal(getSetting('auto_backup_folder'), outDir);
+  } finally {
+    db.prepare("DELETE FROM settings WHERE key LIKE 'auto_backup_%'").run();
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});

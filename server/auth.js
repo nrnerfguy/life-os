@@ -60,7 +60,7 @@ function tokenIsValid(token) {
   return given.length === expected.length && crypto.timingSafeEqual(given, expected);
 }
 
-export function readCookie(req, name) {
+function readCookie(req, name) {
   for (const part of String(req.headers?.cookie || '').split(';')) {
     const index = part.indexOf('=');
     if (index < 0) continue;

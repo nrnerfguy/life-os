@@ -50,7 +50,7 @@ function CameraIcon() {
   );
 }
 
-export default function Today({ goTo }) {
+export default function Today({ goTo, hosted = false }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
@@ -219,7 +219,7 @@ export default function Today({ goTo }) {
 
       <NextUpCard version={nextUpVersion} />
 
-      {!data.photo.done && (
+      {!hosted && !data.photo.done && (
         <section className="card photo-card">
           <div className="photo-icon">
             <CameraIcon />
@@ -312,7 +312,7 @@ export default function Today({ goTo }) {
         refreshKey={`${data.today}|${data.doneCount}|${data.total}`}
       />
 
-      <CalendarCard goTo={goTo} />
+      {!hosted && <CalendarCard goTo={goTo} />}
       <Confetti burst={confetti} />
     </div>
   );
