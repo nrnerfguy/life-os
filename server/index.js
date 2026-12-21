@@ -4,14 +4,15 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { db, dataDir, getSetting, setSetting, deleteSetting } from './db.js';
+import { GROUPS, isValidDate, shiftDate, weekStartFor } from './habits.js';
 import {
-  HABITS,
-  HABIT_MAP,
-  GROUPS,
-  TOTAL_HABITS,
-  isValidDate,
-  shiftDate,
-} from './habits.js';
+  allHabits,
+  visibleHabits,
+  allHabitMap,
+  saveHabitList,
+  addHabit,
+  HabitError,
+} from './habitConfig.js';
 import {
   msUntilNextDay,
   timeLabel,
@@ -23,14 +24,19 @@ import {
 } from './clock.js';
 import {
   BackupError,
+  autoBackupFolder,
+  autoBackupStatus,
   buildExportData,
   previewBackup,
   restoreBackup,
+  runAutoBackup,
   writeDailyBackup,
 } from './backups.js';
 import { scanPhotos, photoFolder } from './photos.js';
 import * as notion from './notion.js';
 import * as google from './google.js';
+import { firstUpcomingEvent } from './nextUp.js';
+import { summarizeWeek } from './review.js';
 import { fetchRecipePage, downloadRecipeImage, RecipeError } from './recipes.js';
 
 const here =
@@ -103,6 +109,21 @@ function reminderTimeSetting() {
 writeDailyBackup();
 setInterval(writeDailyBackup, 60 * 60 * 1000).unref();
 
+// Copy today's backup into the folder chosen in Settings. On a failed try, wait
+// 30 minutes before trying again so a missing folder does not spin the disk.
+let autoBackupLastTry = 0;
+function autoBackupTick(forceTry = false) {
+  if (getSetting('auto_backup_enabled') !== '1') return;
+  if (!autoBackupFolder()) return;
+  const today = zoneDateStr(new Date(), validTimeZone(''));
+  if (getSetting('auto_backup_last_date') === today) return;
+  if (!forceTry && Date.now() - autoBackupLastTry < 30 * 60 * 1000) return;
+  autoBackupLastTry = Date.now();
+  runAutoBackup({ today });
+}
+setTimeout(() => autoBackupTick(), 1500).unref();
+setInterval(() => autoBackupTick(), 60 * 1000).unref();
+
 // ---------- habit tracker helpers ----------
 
 function ticksForRange(fromDate, toDate) {
@@ -138,9 +159,9 @@ function planSlots(plansBySlot) {
   return list;
 }
 
-function doneSetFor(date, ticks, plansBySlot, photoDates) {
+function doneSetFor(date, ticks, plansBySlot, photoDates, habits = visibleHabits()) {
   const done = new Set();
-  for (const habit of HABITS) {
+  for (const habit of habits) {
     if (habit.special === 'plan') {
       // Plan counts as done when at least one of the 3 things is written down.
       if ([1, 2, 3].some((slot) => plansBySlot?.get(slot)?.title)) done.add(habit.key);
@@ -150,7 +171,7 @@ function doneSetFor(date, ticks, plansBySlot, photoDates) {
       if (item?.title && item.done) done.add(habit.key);
     } else if (habit.special === 'photo') {
       if ((photoDates?.[date] || 0) > 0) done.add(habit.key);
-    } else if (ticks.has(habit.key) && HABIT_MAP[habit.key]) {
+    } else if (ticks.has(habit.key)) {
       done.add(habit.key);
     }
   }
@@ -169,12 +190,13 @@ function daySummary(date, options = {}) {
   const tickSet = ticks || ticksForRange(date, date).get(date) || new Set();
   const planMap = plansBySlot || plansForRange(date, date).get(date) || new Map();
   const future = date > todayStr;
+  const habitList = options.habits || visibleHabits();
   // A future-dated photo file must not tick a future day.
-  const done = future ? new Set() : doneSetFor(date, tickSet, planMap, photoScan.dates);
+  const done = future ? new Set() : doneSetFor(date, tickSet, planMap, photoScan.dates, habitList);
   const photoCount = future ? 0 : photoScan.dates[date] || 0;
   return {
     date,
-    habits: HABITS.map((habit) => ({
+    habits: habitList.map((habit) => ({
       key: habit.key,
       label: habit.label,
       group: habit.group,
@@ -183,8 +205,8 @@ function daySummary(date, options = {}) {
     })),
     doneKeys: [...done],
     doneCount: done.size,
-    total: TOTAL_HABITS,
-    pct: future ? null : Math.round((done.size / TOTAL_HABITS) * 100),
+    total: habitList.length,
+    pct: future ? null : Math.round((done.size / habitList.length) * 100),
     plan: planSlots(planMap),
     photo: { done: photoCount > 0, count: photoCount, folder: photoScan.folder, exists: photoScan.exists },
     meta: metaFor(date),
@@ -310,6 +332,38 @@ app.delete('/api/todos/:id', (req, res) => {
   res.json(todoBodies(req));
 });
 
+// ---------- habit list settings ----------
+
+app.get('/api/habits', (req, res) => {
+  res.json({ groups: GROUPS, habits: allHabits() });
+});
+
+app.post('/api/habits', (req, res) => {
+  try {
+    addHabit({ label: req.body?.label, group: req.body?.group });
+    res.json({ groups: GROUPS, habits: allHabits() });
+  } catch (err) {
+    if (err instanceof HabitError) {
+      return res.status(err.status || 400).json({ error: err.message });
+    }
+    console.error('Habit add failed:', err);
+    res.status(500).json({ error: 'Could not add the habit. Try again.' });
+  }
+});
+
+app.put('/api/habits', (req, res) => {
+  try {
+    saveHabitList(req.body?.habits);
+    res.json({ groups: GROUPS, habits: allHabits() });
+  } catch (err) {
+    if (err instanceof HabitError) {
+      return res.status(err.status || 400).json({ error: err.message });
+    }
+    console.error('Habit save failed:', err);
+    res.status(500).json({ error: 'Could not save the habits. Try again.' });
+  }
+});
+
 // ---------- tracker grid ----------
 
 app.get('/api/tracker', (req, res) => {
@@ -323,6 +377,8 @@ app.get('/api/tracker', (req, res) => {
   const last = `${month}-${String(dayCount).padStart(2, '0')}`;
 
   const photoScan = scanPhotos(currentPhotoFolder(), clock.timeZone);
+  const habits = visibleHabits();
+  const total = habits.length;
   const tickMap = ticksForRange(first, last);
   const planMap = plansForRange(first, last);
   const metaMap = {};
@@ -342,9 +398,9 @@ app.get('/api/tracker', (req, res) => {
     const ticks = tickMap.get(date) || new Set();
     const slots = planMap.get(date) || new Map();
     const doneSet =
-      date > current ? new Set() : doneSetFor(date, ticks, slots, photoScan.dates);
+      date > current ? new Set() : doneSetFor(date, ticks, slots, photoScan.dates, habits);
     done[date] = [...doneSet];
-    pct[date] = date > current ? null : Math.round((doneSet.size / TOTAL_HABITS) * 100);
+    pct[date] = date > current ? null : Math.round((doneSet.size / total) * 100);
     if (slots.size > 0) plans[date] = planSlots(slots);
   }
 
@@ -353,13 +409,13 @@ app.get('/api/tracker', (req, res) => {
     today: current,
     days: dayList,
     groups: GROUPS,
-    habits: HABITS.map(({ key, label, group, special }) => ({
+    habits: habits.map(({ key, label, group, special }) => ({
       key,
       label,
       group,
       special: special || null,
     })),
-    total: TOTAL_HABITS,
+    total,
     done,
     pct,
     plans,
@@ -372,8 +428,13 @@ app.post('/api/tracker/toggle', (req, res) => {
   const date = String(req.body?.date || '');
   const key = String(req.body?.habit || '');
   if (!isValidDate(date)) return badDate(res);
-  const def = HABIT_MAP[key];
+  const def = allHabitMap()[key];
   if (!def) return res.status(400).json({ error: 'Unknown habit.' });
+  if (def.hidden) {
+    return res
+      .status(400)
+      .json({ error: 'This habit is hidden. Show it in Settings to tick it.' });
+  }
   if (date > requestClock(req).today) {
     return res.status(400).json({ error: 'You cannot tick a future day.' });
   }
@@ -575,7 +636,9 @@ app.get('/api/habit-progress', (req, res) => {
   );
 
   const days = [];
-  const habitDone = new Map(HABITS.map((habit) => [habit.key, 0]));
+  const habits = visibleHabits();
+  const total = habits.length;
+  const habitDone = new Map(habits.map((habit) => [habit.key, 0]));
   let totalPct = 0;
   let perfectDays = 0;
   let trackedDays = 0;
@@ -585,19 +648,20 @@ app.get('/api/habit-progress', (req, res) => {
       date,
       tickMap.get(date) || new Set(),
       planMap.get(date) || new Map(),
-      photoScan.dates
+      photoScan.dates,
+      habits
     );
-    const pct = Math.round((doneSet.size / TOTAL_HABITS) * 100);
+    const pct = Math.round((doneSet.size / total) * 100);
     totalPct += pct;
     if (doneSet.size > 0) trackedDays += 1;
-    if (doneSet.size === TOTAL_HABITS) perfectDays += 1;
+    if (doneSet.size === total) perfectDays += 1;
     for (const key of doneSet) {
       if (habitDone.has(key)) habitDone.set(key, habitDone.get(key) + 1);
     }
     days.push({
       date,
       done: doneSet.size,
-      total: TOTAL_HABITS,
+      total,
       pct,
       rating: ratings.get(date) ?? null,
     });
@@ -612,7 +676,8 @@ app.get('/api/habit-progress', (req, res) => {
       date,
       longTicks.get(date) || new Set(),
       longPlans.get(date) || new Map(),
-      photoScan.dates
+      photoScan.dates,
+      habits
     ).size > 0;
   let streak = 0;
   let cursor = current;
@@ -629,7 +694,7 @@ app.get('/api/habit-progress', (req, res) => {
     streak,
     perfectDays,
     trackedDays,
-    habits: HABITS.map((habit) => {
+    habits: habits.map((habit) => {
       const done = habitDone.get(habit.key) || 0;
       return {
         key: habit.key,
@@ -642,6 +707,101 @@ app.get('/api/habit-progress', (req, res) => {
       };
     }),
   });
+});
+
+// ---------- weekly review ----------
+
+function weeklyReviewPayload(clock) {
+  const weekStart = weekStartFor(clock.today);
+  const daysElapsed =
+    Math.round((Date.parse(clock.today) - Date.parse(weekStart)) / 86400000) + 1;
+  const habits = visibleHabits();
+  const total = habits.length;
+  // Hidden habits stop counting, including the Workout habit.
+  const workoutTracked = habits.some((habit) => habit.key === 'workout');
+  const tickMap = ticksForRange(weekStart, clock.today);
+  const planMap = plansForRange(weekStart, clock.today);
+  const photoScan = scanPhotos(currentPhotoFolder(), clock.timeZone);
+  const dayRows = [];
+  for (let i = 0; i < daysElapsed; i++) {
+    const date = shiftDate(weekStart, i);
+    const ticks = tickMap.get(date) || new Set();
+    const doneSet = doneSetFor(
+      date,
+      ticks,
+      planMap.get(date) || new Map(),
+      photoScan.dates,
+      habits
+    );
+    dayRows.push({
+      date,
+      done: doneSet.size,
+      workout: workoutTracked && ticks.has('workout'),
+    });
+  }
+  const summary = summarizeWeek({ weekStart, today: clock.today, total, days: dayRows });
+  const row = db.prepare('SELECT note FROM weekly_reviews WHERE week_start = ?').get(weekStart);
+  return {
+    week_start: weekStart,
+    week_end: summary.weekEnd,
+    today: clock.today,
+    days: summary.daysElapsed,
+    average: summary.average,
+    perfect_days: summary.perfectDays,
+    workouts: summary.workouts,
+    note: row?.note || '',
+  };
+}
+
+app.get('/api/weekly-review', (req, res) => {
+  res.json(weeklyReviewPayload(requestClock(req)));
+});
+
+app.put('/api/weekly-review', (req, res) => {
+  const clock = requestClock(req);
+  const raw = req.body?.note;
+  if (raw !== undefined && typeof raw !== 'string') {
+    return res.status(400).json({ error: 'Write the weekly note as text.' });
+  }
+  const note = String(raw ?? '').trim();
+  if (note.length > 5000) {
+    return res.status(400).json({ error: 'Keep the weekly note to 5000 characters or less.' });
+  }
+  const weekStart = weekStartFor(clock.today);
+  db.prepare(
+    `INSERT INTO weekly_reviews (week_start, note, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(week_start) DO UPDATE SET note = excluded.note, updated_at = CURRENT_TIMESTAMP`
+  ).run(weekStart, note);
+  res.json(weeklyReviewPayload(clock));
+});
+
+// ---------- next up ----------
+
+app.get('/api/next-up', async (req, res) => {
+  const clock = requestClock(req);
+  let event = null;
+  try {
+    const preview = await google.eventsPreview({
+      days: google.googleSelectedDays(),
+      timeZone: clock.timeZone,
+    });
+    event = firstUpcomingEvent(preview, clock.now.getTime());
+  } catch (err) {
+    // The to-dos still belong in Next up when the calendar cannot be read.
+    console.error('Next event read failed:', err);
+  }
+  const todos = db
+    .prepare(
+      "SELECT id, text, due_date FROM todos WHERE done = 0 AND due_date <> '' AND due_date <= ? ORDER BY due_date, id"
+    )
+    .all(clock.today)
+    .map((row) => ({
+      id: row.id,
+      text: row.text,
+      due_date: row.due_date,
+      overdue: row.due_date < clock.today,
+    }));
+  res.json({ today: clock.today, event, todos });
 });
 
 // ---------- Notion workouts ----------
@@ -1297,6 +1457,7 @@ function settingsPayload() {
   try {
     folderExists = fs.statSync(folder).isDirectory();
   } catch {}
+  const auto = autoBackupStatus();
   return {
     notion_configured: !!token,
     notion_page_title: pageTitle,
@@ -1305,6 +1466,11 @@ function settingsPayload() {
     photo_folder_custom: Boolean(storedPhotoFolder()),
     photo_reminder_enabled: getSetting('photo_reminder_enabled') !== '0',
     photo_reminder_time: reminderTimeSetting(),
+    auto_backup_enabled: auto.enabled,
+    auto_backup_folder: auto.folder,
+    auto_backup_folder_exists: auto.folder_exists,
+    auto_backup_last_date: auto.last_date,
+    auto_backup_last_error: auto.last_error,
     time_zone_data: String(process.versions.tz || ''),
     time_zone_data_ok: tzDataIsCurrent(),
   };
@@ -1330,6 +1496,39 @@ app.put('/api/settings', (req, res) => {
       : String(req.body.photo_reminder_time || '').trim();
   if (timeInput !== undefined && !REMINDER_TIME_RE.test(timeInput)) {
     return res.status(400).json({ error: 'Pick a time for the photo reminder.' });
+  }
+
+  const autoFolderInput =
+    req.body?.auto_backup_folder === undefined
+      ? undefined
+      : String(req.body.auto_backup_folder || '').trim();
+  if (
+    autoFolderInput !== undefined &&
+    autoFolderInput &&
+    (!path.isAbsolute(autoFolderInput) ||
+      autoFolderInput.length > 1000 ||
+      autoFolderInput.includes('\0'))
+  ) {
+    return res.status(400).json({ error: 'Choose a full backup folder path on this Mac.' });
+  }
+  if (autoFolderInput) {
+    let isFolder = false;
+    try {
+      isFolder = fs.statSync(autoFolderInput).isDirectory();
+    } catch {}
+    if (!isFolder) {
+      return res
+        .status(400)
+        .json({ error: 'That backup folder does not exist. Pick a folder that is there.' });
+    }
+  }
+  const autoEnabledNext =
+    req.body?.auto_backup_enabled === undefined
+      ? getSetting('auto_backup_enabled') === '1'
+      : Boolean(req.body.auto_backup_enabled);
+  const autoFolderNext = autoFolderInput !== undefined ? autoFolderInput : autoBackupFolder();
+  if (autoEnabledNext && !autoFolderNext) {
+    return res.status(400).json({ error: 'Choose a backup folder first.' });
   }
 
   let changed = false;
@@ -1373,12 +1572,32 @@ app.put('/api/settings', (req, res) => {
       deleteSetting('photo_reminder_last_sent');
     }
   }
+  if (req.body?.auto_backup_enabled !== undefined) {
+    const next = autoEnabledNext ? '1' : '0';
+    if (next !== (getSetting('auto_backup_enabled') || '0')) {
+      setSetting('auto_backup_enabled', next);
+    }
+  }
+  if (autoFolderInput !== undefined && autoFolderInput !== autoBackupFolder()) {
+    if (autoFolderInput) setSetting('auto_backup_folder', autoFolderInput);
+    else deleteSetting('auto_backup_folder');
+    // A new folder starts fresh: today's backup goes there, and old errors no longer apply.
+    deleteSetting('auto_backup_last_date');
+    deleteSetting('auto_backup_last_error');
+  }
+  if (autoEnabledNext && autoFolderNext) autoBackupTick(true);
   if (changed) {
     // A different token or page needs a fresh lookup and must not show old cached rows.
     for (const key of NOTION_CACHE_KEYS) deleteSetting(key);
     db.prepare('DELETE FROM notion_snapshots WHERE id = 1').run();
   }
   res.json(settingsPayload());
+});
+
+app.post('/api/auto-backup/run', (req, res) => {
+  const result = runAutoBackup();
+  if (!result.ok) return res.status(400).json({ error: result.error });
+  res.json({ ok: true, file: path.basename(result.file), date: result.date });
 });
 
 app.get('/api/export', (req, res) => {
@@ -1402,7 +1621,10 @@ app.post('/api/restore/preview', (req, res) => {
 app.post('/api/restore', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
-    res.json(restoreBackup(req.body?.backup));
+    const result = restoreBackup(req.body?.backup);
+    // A restored backup may turn automatic backup on with its own folder.
+    autoBackupTick(true);
+    res.json(result);
   } catch (err) {
     if (err instanceof BackupError) {
       return res.status(err.status || 400).json({ error: err.message });

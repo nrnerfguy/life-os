@@ -5,6 +5,8 @@ import ErrorCard from '../ErrorCard.jsx';
 import Confetti, { useConfetti } from '../Confetti.jsx';
 import TodoCard from '../TodoCard.jsx';
 import CalendarCard from '../CalendarCard.jsx';
+import NextUpCard from '../NextUpCard.jsx';
+import WeeklyReviewCard from '../WeeklyReviewCard.jsx';
 
 function greeting(hour) {
   if (typeof hour !== 'number' || Number.isNaN(hour)) return 'Hello';
@@ -56,6 +58,7 @@ export default function Today({ goTo }) {
   const [actionError, setActionError] = useState('');
   const [carrying, setCarrying] = useState(false);
   const [carryFlash, setCarryFlash] = useState('');
+  const [nextUpVersion, setNextUpVersion] = useState(0);
   const [confetti, celebrate] = useConfetti();
   const loadId = useRef(0);
   const completeRef = useRef(null);
@@ -214,6 +217,8 @@ export default function Today({ goTo }) {
 
       {actionError && <div className="alert">{actionError}</div>}
 
+      <NextUpCard version={nextUpVersion} />
+
       {!data.photo.done && (
         <section className="card photo-card">
           <div className="photo-icon">
@@ -300,7 +305,12 @@ export default function Today({ goTo }) {
         )}
       </section>
 
-      <TodoCard />
+      <TodoCard onChange={() => setNextUpVersion((value) => value + 1)} />
+
+      <WeeklyReviewCard
+        today={data.today}
+        refreshKey={`${data.today}|${data.doneCount}|${data.total}`}
+      />
 
       <CalendarCard goTo={goTo} />
       <Confetti burst={confetti} />

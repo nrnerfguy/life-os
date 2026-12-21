@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { HABITS } from './habits.js';
 
 const here =
   typeof __dirname !== 'undefined' ? __dirname : path.dirname(fileURLToPath(import.meta.url));
@@ -58,7 +59,33 @@ CREATE TABLE IF NOT EXISTS todos (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   done_at TEXT
 );
+CREATE TABLE IF NOT EXISTS daily_habits (
+  key TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  group_key TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  hidden INTEGER NOT NULL DEFAULT 0,
+  special TEXT NOT NULL DEFAULT '',
+  slot INTEGER
+);
+CREATE TABLE IF NOT EXISTS weekly_reviews (
+  week_start TEXT PRIMARY KEY,
+  note TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 `);
+
+// The first run gets the original daily routine. After that, Settings owns the
+// list, so renamed, hidden and new habits live in the data file.
+if (db.prepare('SELECT COUNT(*) AS n FROM daily_habits').get().n === 0) {
+  const seed = db.prepare(
+    `INSERT INTO daily_habits (key, label, group_key, position, hidden, special, slot)
+     VALUES (?, ?, ?, ?, 0, ?, ?)`
+  );
+  HABITS.forEach((habit, index) => {
+    seed.run(habit.key, habit.label, habit.group, index, habit.special || '', habit.slot ?? null);
+  });
+}
 
 // Add newer columns to data files made by older versions.
 function ensureColumn(table, column, definition) {

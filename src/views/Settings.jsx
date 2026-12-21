@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, timeZoneName } from '../api.js';
 import Loading from '../Loading.jsx';
 import GoogleSettingsCard from '../GoogleSettingsCard.jsx';
+import HabitsSettingsCard from '../HabitsSettingsCard.jsx';
 
 const UPDATE_NOTES = {
   current: { kind: 'ok', text: 'Life OS is up to date.' },
@@ -45,6 +46,17 @@ function backupDateLabel(iso) {
   });
 }
 
+function dayLabel(dateStr) {
+  if (!dateStr) return '';
+  const [y, m, d] = dateStr.split('-').map(Number);
+  if (!y || !m || !d) return dateStr;
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
 export default function Settings() {
   const [settings, setSettings] = useState(null);
   const [token, setToken] = useState('');
@@ -72,12 +84,24 @@ export default function Settings() {
   const canChooseFolder = Boolean(
     window.lifeOS && typeof window.lifeOS.choosePhotoFolder === 'function'
   );
+  const canChooseBackupFolder = Boolean(
+    window.lifeOS && typeof window.lifeOS.chooseBackupFolder === 'function'
+  );
+
+  const [autoEnabled, setAutoEnabled] = useState(false);
+  const [autoFolder, setAutoFolder] = useState('');
+  const [autoSaving, setAutoSaving] = useState(false);
+  const [autoRunning, setAutoRunning] = useState(false);
+  const [autoMessage, setAutoMessage] = useState('');
+  const [autoError, setAutoError] = useState('');
 
   function applySettings(result) {
     setSettings(result);
     setPageTitle(result.notion_page_title || 'Workout Weight');
     setReminderEnabled(result.photo_reminder_enabled !== false);
     setReminderTime(result.photo_reminder_time || '20:00');
+    setAutoEnabled(Boolean(result.auto_backup_enabled));
+    setAutoFolder(result.auto_backup_folder || '');
   }
 
   async function loadSettings() {
@@ -201,6 +225,64 @@ export default function Settings() {
       setPhotoError(err.message);
     } finally {
       setReminderSaving(false);
+    }
+  }
+
+  async function chooseBackupFolder() {
+    if (!canChooseBackupFolder || autoSaving) return;
+    setAutoMessage('');
+    setAutoError('');
+    try {
+      const result = await window.lifeOS.chooseBackupFolder(autoFolder);
+      if (!result || result.canceled || !result.path) return;
+      setAutoFolder(result.path);
+      setAutoMessage('Folder picked. Save to use it.');
+    } catch (err) {
+      setAutoError(err.message);
+    }
+  }
+
+  async function saveAutoBackup(e) {
+    e.preventDefault();
+    if (autoSaving) return;
+    setAutoSaving(true);
+    setAutoMessage('');
+    setAutoError('');
+    try {
+      const updated = await api.put('/settings', {
+        auto_backup_enabled: autoEnabled,
+        auto_backup_folder: autoFolder.trim(),
+      });
+      applySettings(updated);
+      if (updated.auto_backup_last_error) {
+        setAutoError(updated.auto_backup_last_error);
+      } else if (updated.auto_backup_enabled && updated.auto_backup_last_date) {
+        setAutoMessage('Automatic backup is on. Today’s backup is in the folder.');
+      } else if (updated.auto_backup_enabled) {
+        setAutoMessage('Automatic backup is on.');
+      } else {
+        setAutoMessage('Automatic backup is off.');
+      }
+    } catch (err) {
+      setAutoError(err.message);
+    } finally {
+      setAutoSaving(false);
+    }
+  }
+
+  async function runAutoBackupNow() {
+    if (autoRunning) return;
+    setAutoRunning(true);
+    setAutoMessage('');
+    setAutoError('');
+    try {
+      const result = await api.post('/auto-backup/run', {});
+      setAutoMessage(`Backup saved: ${result.file}`);
+    } catch (err) {
+      setAutoError(err.message);
+    } finally {
+      await loadSettings();
+      setAutoRunning(false);
     }
   }
 
@@ -522,15 +604,113 @@ export default function Settings() {
         )}
       </section>
 
+      <HabitsSettingsCard />
+
       <section className="card">
         <h2>Backup</h2>
         <p className="muted">
           Life OS saves a backup file by itself each day. The files sit in the <code>backups</code>{' '}
           folder inside your data folder, and the app keeps the last 30 days. You can also download
-          a copy now. It holds your habit ticks, daily plans, general to-do list, day ratings and
-          notes, and saved recipes. Your Notion token and Google connection details are not
-          included.
+          a copy now. It holds your habit setup and ticks, daily plans, general to-do list, day
+          ratings and notes, weekly reviews, and saved recipes. Your Notion token and Google
+          connection details are not included.
         </p>
+        <form className="stack-form auto-backup-form" onSubmit={saveAutoBackup}>
+          <h3 className="sub">Automatic backup folder</h3>
+          <label className="check reminder-check">
+            <input
+              type="checkbox"
+              checked={autoEnabled}
+              onChange={(e) => {
+                setAutoEnabled(e.target.checked);
+                setAutoMessage('');
+                setAutoError('');
+              }}
+            />
+            <span>Save a backup file each day in a folder I choose</span>
+          </label>
+          <label className="field">
+            <span>Backup folder</span>
+            <div className="row wrap backup-folder-row">
+              <input
+                className="grow"
+                value={autoFolder}
+                onChange={(e) => {
+                  setAutoFolder(e.target.value);
+                  setAutoMessage('');
+                  setAutoError('');
+                }}
+                placeholder={
+                  canChooseBackupFolder
+                    ? 'Pick a folder for your daily backups'
+                    : '/Users/you/Documents/Life OS Backups'
+                }
+                spellCheck="false"
+                aria-label="Backup folder path"
+              />
+              {canChooseBackupFolder && (
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={chooseBackupFolder}
+                  disabled={autoSaving}
+                >
+                  Choose folder…
+                </button>
+              )}
+            </div>
+          </label>
+          <div className="row wrap">
+            <button className="btn primary" type="submit" disabled={autoSaving}>
+              {autoSaving ? 'Saving…' : 'Save backup settings'}
+            </button>
+            {settings.auto_backup_folder && (
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={runAutoBackupNow}
+                disabled={autoRunning || autoSaving}
+              >
+                {autoRunning ? 'Saving backup…' : 'Back up now'}
+              </button>
+            )}
+            {autoMessage && (
+              <span className="ok" role="status">
+                {autoMessage}
+              </span>
+            )}
+          </div>
+          {settings.auto_backup_enabled &&
+            settings.auto_backup_folder &&
+            !settings.auto_backup_folder_exists &&
+            !settings.auto_backup_last_error &&
+            !autoError && (
+              <div className="alert" role="alert">
+                That backup folder does not exist right now. Pick a folder that is there.
+              </div>
+            )}
+          {!autoError && settings.auto_backup_enabled && settings.auto_backup_last_error && (
+            <div className="alert" role="alert">
+              {settings.auto_backup_last_error}
+            </div>
+          )}
+          {settings.auto_backup_last_date &&
+            !(settings.auto_backup_enabled && settings.auto_backup_last_error) && (
+              <p className="hint">
+                Last automatic backup: {dayLabel(settings.auto_backup_last_date)}. The folder
+                keeps the newest 30 files.
+              </p>
+            )}
+          {autoError && (
+            <div className="alert" role="alert">
+              {autoError}
+            </div>
+          )}
+          <p className="hint">
+            Each day Life OS writes <code>life-os-backup-YYYY-MM-DD.json</code> into the folder.
+            The file holds the same data as Download backup.
+          </p>
+        </form>
         <div className="row wrap">
           <a
             className="btn primary"

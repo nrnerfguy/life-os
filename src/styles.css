@@ -2601,6 +2601,162 @@ a.cal-event-title:hover {
   vertical-align: middle;
 }
 
+/* ---------- next up, weekly review, habit settings, auto backup ---------- */
+
+.next-up-item {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.next-up-when {
+  flex: 0 0 auto;
+  font-size: 0.82rem;
+  font-weight: 650;
+  color: var(--green-deep);
+}
+
+.next-up-title {
+  color: var(--ink);
+  font-weight: 550;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+a.next-up-title {
+  color: var(--green-deep);
+  text-decoration: none;
+}
+
+a.next-up-title:hover {
+  text-decoration: underline;
+}
+
+.next-up-loc {
+  color: var(--muted);
+  font-size: 0.84rem;
+  overflow-wrap: anywhere;
+}
+
+.next-up-due {
+  flex: none;
+}
+
+.weekly-stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.weekly-stats .stat {
+  padding: 14px 18px;
+  background: #f6f7f4;
+  border-color: var(--line-soft);
+}
+
+.weekly-stats .stat-num {
+  font-size: 1.55rem;
+}
+
+.auto-backup-form {
+  margin-top: 2px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.backup-folder-row {
+  align-items: stretch;
+}
+
+.backup-folder-row input {
+  flex: 1 1 260px;
+  width: auto;
+  color: var(--text);
+  font-weight: 500;
+  font-size: 0.94rem;
+}
+
+.habit-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.habit-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.habit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.habit-row input {
+  flex: 1 1 180px;
+  min-width: 0;
+  width: auto;
+}
+
+.habit-row select {
+  flex: 0 0 150px;
+  width: 150px;
+}
+
+.habit-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+}
+
+.habit-row-actions .btn.small {
+  padding: 7px 10px;
+}
+
+.habit-name-fixed {
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.habit-row.is-locked {
+  padding: 8px 0;
+}
+
+.habit-hidden-rows {
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line-soft);
+}
+
+.habit-row-hidden .habit-name-fixed {
+  color: var(--muted);
+}
+
+.habit-row-hidden .muted.small {
+  font-size: 0.8rem;
+}
+
+.habit-add-form {
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.habit-add-form select {
+  flex: 0 0 150px;
+  width: 150px;
+}
+
+.habit-add-form input {
+  flex: 1 1 200px;
+}
+
 /* ---------- responsive ---------- */
 
 @media (max-width: 1050px) {
@@ -2680,6 +2836,10 @@ a.cal-event-title:hover {
   .stat-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
+  }
+
+  .weekly-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .plan-inputs {

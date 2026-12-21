@@ -651,6 +651,21 @@ function setupIpc() {
       path: result.canceled ? '' : result.filePaths[0] || '',
     };
   });
+  ipcMain.handle('life-os:choose-backup-folder', async (event, current) => {
+    if (!win || event.sender !== win.webContents) return { canceled: true, path: '' };
+    const fallback = app.getPath('documents');
+    const defaultPath =
+      typeof current === 'string' && current && fs.existsSync(current) ? current : fallback;
+    const result = await dialog.showOpenDialog(win, {
+      title: 'Choose backup folder',
+      defaultPath,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return {
+      canceled: Boolean(result.canceled),
+      path: result.canceled ? '' : result.filePaths[0] || '',
+    };
+  });
   ipcMain.handle('life-os:show-notification', (event, payload) => {
     if (!win || event.sender !== win.webContents) return { ok: false };
     try {

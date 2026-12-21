@@ -11,7 +11,7 @@ import {
   zoneDateStr,
   zoneMinutes,
 } from '../server/clock.js';
-import { isValidDate, shiftDate } from '../server/habits.js';
+import { isValidDate, shiftDate, weekStartFor } from '../server/habits.js';
 import { scanPhotos } from '../server/photos.js';
 
 const MOMENT = new Date('2026-12-20T05:30:00Z');
@@ -54,6 +54,13 @@ test('isValidDate and shiftDate handle month and year edges', () => {
   assert.equal(shiftDate('2026-12-31', 1), '2027-01-01');
   assert.equal(shiftDate('2026-03-01', -1), '2026-02-28');
   assert.equal(shiftDate('2028-03-01', -1), '2028-02-29');
+});
+
+test('weekStartFor finds the Monday of the week', () => {
+  assert.equal(weekStartFor('2026-12-20'), '2026-12-14');
+  assert.equal(weekStartFor('2026-12-14'), '2026-12-14');
+  assert.equal(weekStartFor('2026-12-16'), '2026-12-14');
+  assert.equal(weekStartFor('2027-01-01'), '2026-12-28');
 });
 
 test('scanPhotos puts a photo near midnight on the Mac day', () => {

@@ -50,3 +50,10 @@ export function shiftDate(dateStr, n) {
   const [y, m, d] = dateStr.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
 }
+
+// The Monday that starts the week for a date (YYYY-MM-DD).
+export function weekStartFor(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return shiftDate(dateStr, -((dow + 6) % 7));
+}

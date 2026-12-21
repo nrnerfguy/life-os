@@ -1,13 +1,28 @@
 // Backup files and safe restore. A backup leaves out Notion and Google secrets.
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, dataDir } from './db.js';
-import { HABIT_MAP, isValidDate } from './habits.js';
+import { db, dataDir, getSetting, setSetting, deleteSetting } from './db.js';
+import { GROUPS, HABITS, HABIT_MAP, isValidDate } from './habits.js';
 import { validTimeZone, zoneDateStr } from './clock.js';
+import {
+  CUSTOM_KEY_RE,
+  HABIT_LABEL_MAX,
+  MAX_HABITS,
+  habitConfigForBackup,
+  replaceHabits,
+  resetHabitsToDefault,
+} from './habitConfig.js';
 
-export const BACKUP_VERSION = 5;
+export const BACKUP_VERSION = 6;
 const SECRET_PREFIXES = ['notion_', 'google_'];
-const TRANSIENT_SETTINGS = new Set(['photo_reminder_last_sent']);
+const TRANSIENT_SETTINGS = new Set([
+  'photo_reminder_last_sent',
+  'auto_backup_last_date',
+  'auto_backup_last_error',
+]);
+const GROUP_KEYS = new Set(GROUPS.map((group) => group.key));
+const AUTO_BACKUP_FILE_RE = /^life-os-backup-\d{4}-\d{2}-\d{2}\.json$/;
+const AUTO_BACKUP_KEEP = 30;
 const REMINDER_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export class BackupError extends Error {
@@ -43,6 +58,7 @@ export function buildExportData() {
   return {
     exported_at: new Date().toISOString(),
     version: BACKUP_VERSION,
+    habits: habitConfigForBackup(),
     habit_ticks: db.prepare('SELECT habit, date FROM track_ticks ORDER BY date, habit').all(),
     day_plans: db.prepare('SELECT date, slot, title, done FROM day_plans ORDER BY date, slot').all(),
     days: db.prepare('SELECT date, rating, note FROM days ORDER BY date').all(),
@@ -55,6 +71,9 @@ export function buildExportData() {
                 nutrition_json, favorite, created_at
          FROM recipe_book ORDER BY id`
       )
+      .all(),
+    weekly_reviews: db
+      .prepare('SELECT week_start, note FROM weekly_reviews ORDER BY week_start')
       .all(),
     settings: exportableSettings(),
   };
@@ -84,6 +103,87 @@ export function writeDailyBackup() {
   } catch (err) {
     console.error('Daily backup failed:', err.message);
     return '';
+  }
+}
+
+// ---------- automatic backup to a folder the user picks ----------
+
+export function autoBackupFolder() {
+  return String(getSetting('auto_backup_folder') || '').trim();
+}
+
+export function autoBackupStatus() {
+  const enabled = getSetting('auto_backup_enabled') === '1';
+  const folder = autoBackupFolder();
+  let exists = false;
+  if (folder) {
+    try {
+      exists = fs.statSync(folder).isDirectory();
+    } catch {}
+  }
+  return {
+    enabled,
+    folder,
+    folder_exists: exists,
+    last_date: getSetting('auto_backup_last_date') || '',
+    last_error: getSetting('auto_backup_last_error') || '',
+  };
+}
+
+function pruneAutoBackups(folder) {
+  const files = fs
+    .readdirSync(folder)
+    .filter((name) => AUTO_BACKUP_FILE_RE.test(name))
+    .sort();
+  while (files.length > AUTO_BACKUP_KEEP) {
+    const name = files.shift();
+    try {
+      fs.unlinkSync(path.join(folder, name));
+    } catch {}
+  }
+}
+
+// Write today's backup file into the chosen folder. There is one file per day;
+// running again on the same day replaces that file with the newest data.
+export function runAutoBackup({ today = '' } = {}) {
+  const day = isValidDate(today) ? today : zoneDateStr(new Date(), validTimeZone(''));
+  const folder = autoBackupFolder();
+  if (!folder) {
+    return { ok: false, error: 'Choose a backup folder first.' };
+  }
+  if (!path.isAbsolute(folder) || folder.length > 1000 || folder.includes('\0')) {
+    const error = 'Choose a full backup folder path on this Mac.';
+    setSetting('auto_backup_last_error', error);
+    return { ok: false, error };
+  }
+  let isFolder = false;
+  try {
+    isFolder = fs.statSync(folder).isDirectory();
+  } catch {}
+  if (!isFolder) {
+    const error = 'That backup folder does not exist. Pick a folder that is there.';
+    setSetting('auto_backup_last_error', error);
+    return { ok: false, error };
+  }
+  const file = path.join(folder, `life-os-backup-${day}.json`);
+  const temp = path.join(folder, `.life-os-backup-${day}.tmp-${process.pid}`);
+  try {
+    fs.writeFileSync(temp, JSON.stringify(buildExportData(), null, 2));
+    fs.renameSync(temp, file);
+    pruneAutoBackups(folder);
+    setSetting('auto_backup_last_date', day);
+    deleteSetting('auto_backup_last_error');
+    return { ok: true, file, date: day };
+  } catch (err) {
+    try {
+      fs.unlinkSync(temp);
+    } catch {}
+    const error =
+      err?.code === 'EACCES' || err?.code === 'EPERM' || err?.code === 'EROFS'
+        ? 'Life OS cannot write to that folder. Pick another folder.'
+        : 'Life OS could not save the backup there. Check the folder and try again.';
+    setSetting('auto_backup_last_error', error);
+    return { ok: false, error };
   }
 }
 
@@ -138,12 +238,44 @@ export function validateBackup(data) {
     fail('This backup is from a newer version of Life OS. Update Life OS first.');
   }
 
+  // Newer files carry the habit list. Old files used the built-in list.
+  let habits = null;
+  if (data.habits !== undefined) {
+    if (!Array.isArray(data.habits) || data.habits.length === 0 || data.habits.length > MAX_HABITS) {
+      fail('This backup has a bad habit list.');
+    }
+    const seenKeys = new Set();
+    habits = [];
+    for (const item of data.habits) {
+      const key = String(item?.key ?? '').trim();
+      const def = HABIT_MAP[key];
+      if (!def && !CUSTOM_KEY_RE.test(key)) fail('This backup has a bad habit list.');
+      if (seenKeys.has(key)) fail('This backup has a bad habit list.');
+      seenKeys.add(key);
+      const label = String(item?.label ?? '').trim();
+      const group = String(item?.group ?? '');
+      if (!label || label.length > HABIT_LABEL_MAX || !GROUP_KEYS.has(group)) {
+        fail('This backup has a bad habit list.');
+      }
+      habits.push({ key, label, group, hidden: item?.hidden ? 1 : 0 });
+    }
+    // The fixed habits keep the grid's Plan, Task and Photo cells working.
+    if (!HABITS.every((habit) => seenKeys.has(habit.key))) {
+      fail('This backup has a bad habit list.');
+    }
+  } else if (version >= 6) {
+    fail('This backup has a bad habit list.');
+  }
+  const habitKeys = habits
+    ? new Set(habits.map((habit) => habit.key))
+    : new Set(Object.keys(HABIT_MAP));
+
   const habit_ticks = [];
   const tickSeen = new Set();
   for (const row of requireArray(data, 'habit_ticks')) {
     const habit = String(row?.habit ?? '').trim();
     const date = String(row?.date ?? '').trim();
-    if (!HABIT_MAP[habit] || !isValidDate(date)) fail('This backup has a bad habit tick.');
+    if (!habitKeys.has(habit) || !isValidDate(date)) fail('This backup has a bad habit tick.');
     const key = `${habit}|${date}`;
     if (!tickSeen.has(key)) {
       tickSeen.add(key);
@@ -259,6 +391,22 @@ export function validateBackup(data) {
     });
   }
 
+  const weekly_reviews = [];
+  const weekSeen = new Set();
+  const rawWeeks =
+    data.weekly_reviews === undefined && version < 6
+      ? []
+      : requireArray(data, 'weekly_reviews');
+  for (const row of rawWeeks) {
+    const week_start = String(row?.week_start ?? '').trim();
+    const note = String(row?.note ?? '');
+    if (!isValidDate(week_start) || weekSeen.has(week_start) || note.length > 5000) {
+      fail('This backup has a bad weekly review.');
+    }
+    weekSeen.add(week_start);
+    weekly_reviews.push({ week_start, note });
+  }
+
   const settings = [];
   const rawSettings = data.settings === undefined ? [] : requireArray(data, 'settings');
   for (const row of rawSettings) {
@@ -278,17 +426,28 @@ export function validateBackup(data) {
     } else if (row.key === 'photo_reminder_enabled') {
       if (!['0', '1'].includes(row.value)) fail('This backup has a bad photo reminder setting.');
       settings.push({ key: row.key, value: row.value });
+    } else if (row.key === 'auto_backup_folder') {
+      const value = row.value.trim();
+      if (value && (!path.isAbsolute(value) || value.length > 1000 || value.includes('\0'))) {
+        fail('This backup has a bad backup folder.');
+      }
+      settings.push({ key: row.key, value });
+    } else if (row.key === 'auto_backup_enabled') {
+      if (!['0', '1'].includes(row.value)) fail('This backup has a bad backup setting.');
+      settings.push({ key: row.key, value: row.value });
     }
   }
 
   return {
     version,
     exported_at: typeof data.exported_at === 'string' ? data.exported_at.slice(0, 40) : '',
+    habits,
     habit_ticks,
     day_plans,
     days,
     todos,
     recipes,
+    weekly_reviews,
     settings,
   };
 }
@@ -341,7 +500,11 @@ export function restoreBackup(data) {
 
   try {
     db.exec('BEGIN IMMEDIATE');
-    db.exec('DELETE FROM track_ticks; DELETE FROM day_plans; DELETE FROM days; DELETE FROM todos; DELETE FROM recipe_book;');
+    db.exec(
+      'DELETE FROM track_ticks; DELETE FROM day_plans; DELETE FROM days; DELETE FROM todos; DELETE FROM recipe_book; DELETE FROM weekly_reviews;'
+    );
+    if (backup.habits) replaceHabits(backup.habits);
+    else resetHabitsToDefault();
 
     const insertTick = db.prepare('INSERT OR IGNORE INTO track_ticks (habit, date) VALUES (?, ?)');
     for (const row of backup.habit_ticks) insertTick.run(row.habit, row.date);
@@ -384,17 +547,27 @@ export function restoreBackup(data) {
       );
     }
 
+    const insertWeek = db.prepare(
+      'INSERT INTO weekly_reviews (week_start, note) VALUES (?, ?)'
+    );
+    for (const row of backup.weekly_reviews) insertWeek.run(row.week_start, row.note);
+
     const safeKeys = db
       .prepare('SELECT key FROM settings')
       .all()
       .map((row) => row.key)
       .filter(isSafeSetting);
-    const deleteSetting = db.prepare('DELETE FROM settings WHERE key = ?');
-    for (const key of safeKeys) deleteSetting.run(key);
-    const setSetting = db.prepare(
+    const deleteRow = db.prepare('DELETE FROM settings WHERE key = ?');
+    for (const key of safeKeys) deleteRow.run(key);
+    const writeRow = db.prepare(
       'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
     );
-    for (const row of backup.settings) setSetting.run(row.key, row.value);
+    for (const row of backup.settings) writeRow.run(row.key, row.value);
+
+    // The old run state belongs to the data that was just replaced. The next
+    // timer check starts fresh with the restored folder choice.
+    deleteSetting('auto_backup_last_date');
+    deleteSetting('auto_backup_last_error');
 
     db.exec('COMMIT');
   } catch (err) {

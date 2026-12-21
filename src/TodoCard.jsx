@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, formatShortDate, timeZoneName } from './api.js';
 
-export default function TodoCard() {
+export default function TodoCard({ onChange } = {}) {
   const [todos, setTodos] = useState(null);
   const [today, setToday] = useState('');
   const [newTodo, setNewTodo] = useState('');
@@ -49,6 +49,7 @@ export default function TodoCard() {
     try {
       const res = await api.post('/todos', { text, due_date: newDue });
       apply(res);
+      if (onChange) onChange();
       setNewTodo('');
       setNewDue('');
     } catch (err) {
@@ -64,6 +65,7 @@ export default function TodoCard() {
     try {
       const res = await api.post(`/todos/${id}/toggle?tz=${encodeURIComponent(timeZoneName())}`, {});
       apply(res);
+      if (onChange) onChange();
       const changed = res.todos.find((item) => item.id === id);
       if (changed && changed.done) {
         setPopId(id);
@@ -83,6 +85,7 @@ export default function TodoCard() {
     try {
       const res = await api.del(`/todos/${id}?tz=${encodeURIComponent(timeZoneName())}`);
       apply(res);
+      if (onChange) onChange();
       if (editingId === id) cancelEdit();
     } catch (err) {
       setError(err.message);
@@ -120,6 +123,7 @@ export default function TodoCard() {
         due_date: editDue,
       });
       apply(res);
+      if (onChange) onChange();
       cancelEdit();
     } catch (err) {
       setError(err.message);
