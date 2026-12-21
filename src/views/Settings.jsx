@@ -459,7 +459,7 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
           you enter in Life OS go into the right Notion cell. Edits you make in Notion show up in
           Life OS when the Workouts page loads or when you press Sync now.
         </p>
-        <ol className="steps-list">
+        <ol className={settings.notion_configured ? 'steps-list hide-mobile' : 'steps-list'}>
           <li>
             Go to{' '}
             <a href="https://www.notion.so/my-integrations" target="_blank" rel="noreferrer">

@@ -8,6 +8,8 @@ import { IconNote } from '../icons.jsx';
 
 const RANGES = [7, 30, 90];
 const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+// Phone layout: the narrow shell, or a phone turned to landscape.
+const PHONE_QUERY = '(max-width: 900px), (max-width: 960px) and (max-height: 500px)';
 
 function monthLabel(month) {
   const [y, m] = month.split('-').map(Number);
@@ -18,6 +20,16 @@ function shiftMonth(month, delta) {
   const [y, m] = month.split('-').map(Number);
   const d = new Date(y, m - 1 + delta, 1);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function lastDayOfMonth(month) {
+  const [y, m] = month.split('-').map(Number);
+  return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+}
+
+function shiftDate(dateStr, delta) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + delta)).toISOString().slice(0, 10);
 }
 
 function weekdayLetter(date) {
@@ -116,10 +128,61 @@ export default function Tracker({ hosted = false }) {
   const [popped, setPopped] = useState('');
   const popRef = useRef(null);
   const popTimerRef = useRef(null);
+  const planFormRef = useRef(null);
+  const errorRef = useRef(null);
 
   const [range, setRange] = useState(30);
   const [progress, setProgress] = useState(null);
   const [progressError, setProgressError] = useState('');
+  // On a phone the progress charts start folded so the habit list stays short.
+  const [progressOpen, setProgressOpen] = useState(() => {
+    try {
+      return !window.matchMedia(PHONE_QUERY).matches;
+    } catch {
+      return true;
+    }
+  });
+
+  // Show a failed action near the user, not at the top of a long page.
+  useEffect(() => {
+    if (!error) return;
+    const alert = errorRef.current;
+    if (alert && typeof alert.scrollIntoView === 'function') {
+      alert.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }, [error]);
+
+  // Bring the plan editor into view when it opens from a scrolled list.
+  const planEditorDate = planEditor?.date || '';
+  useEffect(() => {
+    if (!planEditorDate) return undefined;
+    const form = planFormRef.current;
+    if (!form) return undefined;
+    const frame = requestAnimationFrame(() => {
+      const rect = form.getBoundingClientRect();
+      if (rect.top < 8 || rect.bottom > window.innerHeight - 8) {
+        form.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [planEditorDate]);
+
+  // Keep the fold in step with the layout when a phone turns to landscape.
+  useEffect(() => {
+    let mq;
+    try {
+      mq = window.matchMedia(PHONE_QUERY);
+    } catch {
+      return undefined;
+    }
+    const onChange = () => setProgressOpen(!mq.matches);
+    if (mq.addEventListener) mq.addEventListener('change', onChange);
+    else if (mq.addListener) mq.addListener(onChange);
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener('change', onChange);
+      else if (mq.removeListener) mq.removeListener(onChange);
+    };
+  }, []);
   const loadedKeyRef = useRef('');
   const todayRef = useRef('');
 
@@ -319,7 +382,7 @@ export default function Tracker({ hosted = false }) {
     if (next > currentMonth) return;
     setLoadError('');
     setMonth(next);
-    setSelected(next === currentMonth ? today : null);
+    setSelected(next === currentMonth ? today : lastDayOfMonth(next));
     setPlanEditor(null);
     closeNoteTip();
     setError('');
@@ -338,6 +401,28 @@ export default function Tracker({ hosted = false }) {
     if (date > today) return;
     setSelected(date);
     if (planEditor && planEditor.date !== date) setPlanEditor(null);
+  }
+
+  // Phone day arrows: move one day at a time and load the month when needed.
+  function stepDay(delta) {
+    const next = shiftDate(selected || today, delta);
+    if (next > today) return;
+    setSelected(next);
+    if (planEditor && planEditor.date !== next) setPlanEditor(null);
+    closeNoteTip();
+    setError('');
+    setLoadError('');
+    const nextMonth = next.slice(0, 7);
+    if (nextMonth !== month) setMonth(nextMonth);
+  }
+
+  function backToToday() {
+    setSelected(today);
+    if (planEditor && planEditor.date !== today) setPlanEditor(null);
+    closeNoteTip();
+    setError('');
+    setLoadError('');
+    if (month !== currentMonth) setMonth(currentMonth);
   }
 
   function clearTipTimer() {
@@ -395,6 +480,20 @@ export default function Tracker({ hosted = false }) {
     setNoteTip(null);
   }
 
+  // Show the new tick at once, then let the fresh server data confirm it.
+  function applyLocalToggle(date, key, nextDone) {
+    setData((current) => {
+      if (!current) return current;
+      const list = current.done[date] || [];
+      const has = list.includes(key);
+      if (has === nextDone) return current;
+      const doneList = nextDone ? [...list, key] : list.filter((item) => item !== key);
+      const pct = { ...current.pct };
+      if (current.total) pct[date] = Math.round((doneList.length / current.total) * 100);
+      return { ...current, done: { ...current.done, [date]: doneList }, pct };
+    });
+  }
+
   async function toggle(date, key) {
     setError('');
     setBusy(`${date}|${key}`);
@@ -402,11 +501,14 @@ export default function Tracker({ hosted = false }) {
     const turningOn = !doneLookup.get(date)?.has(key);
     if (turningOn) popRef.current = cellKey;
     else if (popRef.current === cellKey) popRef.current = null;
+    applyLocalToggle(date, key, turningOn);
     try {
       await api.post('/tracker/toggle', { date, habit: key, tz: timeZoneName() });
       setVersion((v) => v + 1);
     } catch (err) {
+      applyLocalToggle(date, key, !turningOn);
       if (popRef.current === cellKey) popRef.current = null;
+      setPopped((current) => (current === cellKey ? '' : current));
       setError(err.message);
     } finally {
       setBusy('');
@@ -459,6 +561,7 @@ export default function Tracker({ hosted = false }) {
   const firstEmpty = planEditor
     ? planEditor.items.findIndex((value) => !value.trim())
     : -1;
+  const focusPlanIndex = firstEmpty === -1 ? 0 : firstEmpty;
 
   const tipMeta = noteTip ? data.meta[noteTip.date] : null;
   const tipRating = metaRating(tipMeta);
@@ -469,7 +572,7 @@ export default function Tracker({ hosted = false }) {
       <header className="view-head">
         <div>
           <h1 className="view-title">Habit Tracker</h1>
-          <p className="view-sub">
+          <p className="view-sub hide-mobile">
             Tick each day like your paper tracker. Click a Plan cell to set the 3 things for that
             day.
           </p>
@@ -501,7 +604,11 @@ export default function Tracker({ hosted = false }) {
         </div>
       </header>
 
-      {error && <div className="alert">{error}</div>}
+      {error && (
+        <div className="alert" role="alert" ref={errorRef}>
+          {error}
+        </div>
+      )}
       {loadError && (
         <div className="alert" role="alert">
           Could not reload the tracker. {loadError}{' '}
@@ -512,7 +619,7 @@ export default function Tracker({ hosted = false }) {
       )}
 
       <section className="card tracker-card">
-        <div className="card-head">
+        <div className="card-head tracker-desktop-head">
           <h2>Daily grid</h2>
           <div className="row wrap">
             {month === currentMonth && (
@@ -523,9 +630,17 @@ export default function Tracker({ hosted = false }) {
             <span className="hint">Click a cell to tick it. The × mark means done.</span>
           </div>
         </div>
+        <div className="tracker-mobile-head">
+          <h2>Daily habits</h2>
+          {month === currentMonth && (
+            <span className="today-chip">
+              {data.pct[today] ?? 0}% · {data.done[today]?.length || 0}/{data.total} today
+            </span>
+          )}
+        </div>
 
         {planEditor && (
-          <form className="plan-editor" onSubmit={savePlan}>
+          <form className="plan-editor" onSubmit={savePlan} ref={planFormRef}>
             <div className="plan-editor-head">
               <div>
                 <span className="eyebrow">Plan for {formatLongDate(planEditor.date)}</span>
@@ -550,7 +665,7 @@ export default function Tracker({ hosted = false }) {
                   <input
                     value={value}
                     maxLength={300}
-                    autoFocus={index === firstEmpty}
+                    autoFocus={index === focusPlanIndex}
                     onChange={(e) => {
                       const next = [...planEditor.items];
                       next[index] = e.target.value;
@@ -575,6 +690,98 @@ export default function Tracker({ hosted = false }) {
           </form>
         )}
 
+        <div className="tracker-mobile">
+          <div className="m-day-nav">
+            <button
+              type="button"
+              className="m-day-step"
+              onClick={() => stepDay(-1)}
+              aria-label="Previous day"
+            >
+              ‹
+            </button>
+            <div className="m-day-label">
+              <strong>{formatLongDate(selected || today)}</strong>
+              {(selected || today) === today ? (
+                <span className="m-today-tag">Today</span>
+              ) : (
+                <button type="button" className="m-today-back" onClick={backToToday}>
+                  Back to today
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              className="m-day-step"
+              onClick={() => stepDay(1)}
+              disabled={(selected || today) >= today}
+              aria-label="Next day"
+            >
+              ›
+            </button>
+          </div>
+          {groups.map((group) => (
+            <div className="m-group" key={group.key}>
+              <h3 className="m-group-title">{group.label}</h3>
+              <div className="m-habits">
+                {group.habits.map((habit) => {
+                  const day = selected || today;
+                  const done = doneLookup.get(day)?.has(habit.key) || false;
+                  if (habit.special === 'photo') {
+                    return (
+                      <div className={`m-habit static ${done ? 'done' : ''}`} key={habit.key}>
+                        <span className="m-habit-label">{habit.label}</span>
+                        <span className={`m-habit-state ${done ? 'on' : ''}`}>
+                          {done ? 'Done' : 'Not done'}
+                        </span>
+                      </div>
+                    );
+                  }
+                  if (habit.special === 'plan') {
+                    return (
+                      <button
+                        type="button"
+                        className={`m-habit ${done ? 'done' : ''}`}
+                        key={habit.key}
+                        onClick={() => openPlan(day)}
+                        aria-label={`Plan, ${formatLongDate(day)}: ${done ? 'set' : 'not set'}. Open planner.`}
+                      >
+                        <span className="m-habit-label">{habit.label}</span>
+                        <span className={`m-check ${done ? 'on' : ''}`} aria-hidden="true">
+                          {done ? '✓' : '+'}
+                        </span>
+                      </button>
+                    );
+                  }
+                  return (
+                    <button
+                      type="button"
+                      className={`m-habit ${done ? 'done' : ''} ${
+                        popped === `${day}|${habit.key}` ? 'pop' : ''
+                      }`}
+                      key={habit.key}
+                      disabled={busy === `${day}|${habit.key}`}
+                      aria-pressed={done}
+                      onClick={() => toggle(day, habit.key)}
+                    >
+                      <span className="m-habit-label">{habit.label}</span>
+                      <span className={`m-check ${done ? 'on' : ''}`} aria-hidden="true">
+                        {done ? '✓' : ''}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+          <p className="hint">
+            {hosted
+              ? 'Daily Photo works in the Mac app. Ratings and notes are below.'
+              : `Daily Photo ticks by itself from ${data.photo.folder}. Ratings and notes are below.`}
+          </p>
+        </div>
+
+        <div className="tracker-desktop">
         <div className="tracker-scroll">
           <table className="tracker-table">
             <colgroup>
@@ -776,6 +983,7 @@ export default function Tracker({ hosted = false }) {
             </>
           )}
         </p>
+        </div>
       </section>
 
       <section className="card">
@@ -831,14 +1039,29 @@ export default function Tracker({ hosted = false }) {
                 {metaSaving ? 'Saving…' : 'Save day'}
               </button>
               {metaFlash && <span className="ok">{metaFlash}</span>}
-              <span className="hint">Click the same number again to clear the rating.</span>
+              <span className="hint hide-mobile">Click the same number again to clear the rating.</span>
             </div>
           </form>
         )}
       </section>
 
+      <details
+        className="progress-details"
+        open={progressOpen}
+        onToggle={(event) => {
+          const next = event.currentTarget.open;
+          if (next !== progressOpen) setProgressOpen(next);
+        }}
+      >
+        <summary className="progress-summary">
+          <span className="section-title">Progress</span>
+          <span className="progress-summary-hint">
+            {progress ? `${progress.average}% average · ${progress.streak} day streak` : 'Open'}
+          </span>
+        </summary>
+        <div className="progress-body">
       <header className="progress-head">
-        <div>
+        <div className="progress-head-copy">
           <h2 className="section-title">Progress</h2>
           <p className="view-sub">
             Percentages of the {data.total} daily tasks you complete, and how steady you are.
@@ -892,7 +1115,7 @@ export default function Tracker({ hosted = false }) {
           <section className="card">
             <div className="card-head">
               <h2>Daily completion</h2>
-              <span className="hint">Each bar is one day. Hover for the numbers.</span>
+              <span className="hint hide-mobile">Each bar is one day. Hover for the numbers.</span>
             </div>
             <PctBars days={progress.days} />
           </section>
@@ -930,6 +1153,8 @@ export default function Tracker({ hosted = false }) {
           </section>
         </>
       )}
+        </div>
+      </details>
       {noteTip && tipMeta && (
         <div
           id="t-note-tip"

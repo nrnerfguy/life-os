@@ -250,7 +250,7 @@ export default function Today({ goTo, hosted = false }) {
             </span>
           )}
         </div>
-        <p className="hint">Your plan for today, from the Tracker.</p>
+        <p className="hint hide-mobile">Your plan for today, from the Tracker.</p>
         {planItems.length === 0 ? (
           <>
             <p className="empty">

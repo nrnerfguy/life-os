@@ -146,7 +146,7 @@ export default function TodoCard({ onChange } = {}) {
           </span>
         )}
       </div>
-      <p className="hint">
+      <p className="hint hide-mobile">
         A general list for anything. It is separate from today&apos;s planned tasks and stays
         until you remove it.
       </p>

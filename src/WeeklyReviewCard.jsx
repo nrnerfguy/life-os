@@ -109,7 +109,7 @@ export default function WeeklyReviewCard({ today, refreshKey = '' }) {
         )
       ) : (
         <>
-          <p className="hint">This week so far. Each week keeps its own note.</p>
+          <p className="hint hide-mobile">This week so far. Each week keeps its own note.</p>
           <div className="stat-row weekly-stats">
             <div className="stat">
               <span className="stat-num">{data.average}%</span>
