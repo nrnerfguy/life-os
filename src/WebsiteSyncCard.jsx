@@ -1,15 +1,56 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 
-function countText(counts) {
-  if (!counts) return '';
-  return [
-    `${counts.habitTicks} habit ${counts.habitTicks === 1 ? 'tick' : 'ticks'}`,
-    `${counts.planItems} planned ${counts.planItems === 1 ? 'task' : 'tasks'}`,
-    `${counts.days} ${counts.days === 1 ? 'day' : 'days'} with a rating or note`,
-    `${counts.todos} ${counts.todos === 1 ? 'to-do' : 'to-dos'}`,
-    `${counts.recipes} ${counts.recipes === 1 ? 'recipe' : 'recipes'}`,
-  ].join(', ');
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+function addedList(added) {
+  if (!added) return [];
+  const parts = [];
+  const add = (n, one, many) => {
+    if (Number(n) > 0) parts.push(plural(Number(n), one, many));
+  };
+  add(added.habits, 'new habit', 'new habits');
+  add(added.habitTicks, 'habit tick', 'habit ticks');
+  add(added.planItems, 'new planned task', 'new planned tasks');
+  add(added.days, 'new day with a rating or note', 'new days with a rating or note');
+  add(added.todos, 'to-do', 'to-dos');
+  add(added.recipes, 'recipe', 'recipes');
+  add(added.weeklyReviews, 'weekly review', 'weekly reviews');
+  return parts;
+}
+
+function syncMessage(result) {
+  const fromWebsite = addedList(result.added);
+  const toWebsite = addedList(result.sent);
+  const parts = ['Sync done.'];
+  parts.push(
+    fromWebsite.length
+      ? `New on this Mac from your website: ${fromWebsite.join(', ')}.`
+      : 'Nothing new came from your website.'
+  );
+  parts.push(
+    toWebsite.length
+      ? `New on your website from this Mac: ${toWebsite.join(', ')}.`
+      : 'Nothing new went to your website.'
+  );
+  if (result.images_uploaded > 0) {
+    parts.push(`${plural(result.images_uploaded, 'recipe photo', 'recipe photos')} went to your website.`);
+  }
+  if (result.images_copied > 0) {
+    parts.push(`${plural(result.images_copied, 'recipe photo', 'recipe photos')} came from your website.`);
+  }
+  if (result.images_skipped > 0) {
+    parts.push(
+      `${plural(result.images_skipped, 'recipe photo', 'recipe photos')} could not be copied. Life OS tries again on the next sync.`
+    );
+  }
+  if (result.notion_added) {
+    parts.push('Life OS also connected Notion on this Mac from your website.');
+  }
+  parts.push('A safety copy of the old Mac data is in the backups folder.');
+  return parts.join(' ');
 }
 
 function syncTimeLabel(iso) {
@@ -25,7 +66,8 @@ function syncTimeLabel(iso) {
   });
 }
 
-// Mac-only card: bring the website data onto this Mac (one way: website -> Mac).
+// Mac-only card: two-way sync between this Mac and the website. New data from
+// each side is added to the other side; nothing is replaced.
 export default function WebsiteSyncCard({ onSynced }) {
   const [status, setStatus] = useState(null);
   const [url, setUrl] = useState('');
@@ -85,11 +127,9 @@ export default function WebsiteSyncCard({ onSynced }) {
       applyStatus(next);
       setKey('');
       setMessage(
-        next.local_changed
-          ? 'Saved. This Mac has data that is not on the website. Click Get data now to replace the Mac data with the website data.'
-          : next.auto
-            ? 'Saved. Life OS gets website data when it opens. Click Get data now to get it once.'
-            : 'Saved. Click Get data now to bring your website data to this Mac.'
+        next.auto
+          ? 'Saved. Life OS syncs with your website when it opens or comes to the front. Click Sync now to sync once.'
+          : 'Saved. Click Sync now to sync with your website.'
       );
     } catch (err) {
       setError(err.message || 'Could not save the website sync setup.');
@@ -98,7 +138,7 @@ export default function WebsiteSyncCard({ onSynced }) {
     }
   }
 
-  async function getData() {
+  async function syncNow() {
     if (busy || !status) return;
     setMessage('');
     setError('');
@@ -110,9 +150,9 @@ export default function WebsiteSyncCard({ onSynced }) {
       setError('Paste the sync key from Railway first.');
       return;
     }
-    setBusy('run');
+    setBusy('sync');
     try {
-      // Save the fields first, so Get data now always uses what is on screen.
+      // Save the fields first, so Sync now always uses what is on screen.
       const next = await api.put('/sync/website', {
         url: url.trim(),
         key: key.trim() || undefined,
@@ -123,18 +163,12 @@ export default function WebsiteSyncCard({ onSynced }) {
       const result = await api.post('/sync/website/run', {});
       const after = await api.get('/sync/website');
       applyStatus(after);
-      if (result && result.applied) {
-        const photos =
-          result.images_skipped > 0
-            ? ` ${result.images_skipped} recipe ${result.images_skipped === 1 ? 'photo' : 'photos'} could not be copied. Life OS tries again on the next sync.`
-            : '';
-        setMessage(
-          `Data from your website is on this Mac: ${countText(result.counts)}. A safety copy of the old Mac data is in the backups folder.${photos}`
-        );
-        if (onSynced) onSynced();
+      if (result && result.synced) {
+        setMessage(syncMessage(result));
+        if (result.applied && onSynced) onSynced();
       }
     } catch (err) {
-      setError(err.message || 'Life OS could not get the website data. Try again.');
+      setError(err.message || 'Life OS could not sync with your website. Try again.');
     } finally {
       setBusy('');
     }
@@ -166,24 +200,18 @@ export default function WebsiteSyncCard({ onSynced }) {
 
   return (
     <section className="card">
-      <h2>Website data</h2>
+      <h2>Website sync</h2>
       <p className="muted">
-        Bring the data from your Life OS website to this Mac. Life OS copies the website habit
-        ticks, plans, ratings, to-dos, weekly reviews, recipes and habit list to this Mac, and
-        replaces the Mac data with them. It saves a safety copy of the Mac data first. This goes
-        one way: changes on the Mac do not go to the website.
+        Keep your Mac and your website data together. Life OS adds new data from one side to the
+        other: habits and ticks, plans, ratings and notes, to-dos, weekly reviews, recipes and
+        recipe photos. It also copies your Notion connection between the website and the Mac, so
+        you can log workouts on your phone and see them here. Sync only adds. It does not erase,
+        uncheck or rename items on the other side.
       </p>
       {status && status.configured && (
         <p className="hint">
           {status.last_at ? `Last sync: ${syncTimeLabel(status.last_at)}.` : 'Not synced yet.'}
         </p>
-      )}
-      {status && status.local_changed && (
-        <div className="alert" role="status">
-          This Mac has its own data that is not on the website, so Life OS did not replace it by
-          itself. Click Get data now to replace the Mac data with the website data. Download a
-          backup first to keep the Mac changes.
-        </div>
       )}
       {!status && !error && <p className="hint">Loading…</p>}
       {!status && error && (
@@ -243,15 +271,15 @@ export default function WebsiteSyncCard({ onSynced }) {
               onChange={(e) => setAuto(e.target.checked)}
               disabled={locked}
             />
-            <span>Get website data when Life OS opens or comes to the front</span>
+            <span>Sync with my website when Life OS opens or comes to the front</span>
           </label>
           <div className="row wrap">
             <button className="btn primary" type="submit" disabled={locked || !url.trim()}>
               {busy === 'save' ? 'Saving…' : 'Save'}
             </button>
             {status.configured && (
-              <button type="button" className="btn ghost" onClick={getData} disabled={locked}>
-                {busy === 'run' ? 'Getting data…' : 'Get data now'}
+              <button type="button" className="btn ghost" onClick={syncNow} disabled={locked}>
+                {busy === 'sync' ? 'Syncing…' : 'Sync now'}
               </button>
             )}
             {status.configured && (

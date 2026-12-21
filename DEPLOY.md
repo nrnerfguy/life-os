@@ -35,35 +35,41 @@ website has `LIFEOS_PASSWORD` set.
 1. On the Mac app: **Settings → Download backup**.
 2. On the website: **Settings → Restore backup** and pick that file.
 
-Backup files leave out your Notion token and Google connection details. Type the Notion secret
-again on the website. Google Calendar sign-in works on the Mac app only. Recipe photos and the
-Daily Photo folder stay on the Mac.
+Backup files leave out your Notion token and Google connection details. After a restore, type the
+Notion secret again on the website, or turn on sync (below) to copy it from the Mac. Google
+Calendar sign-in works on the Mac app only. Backup files do not hold recipe photos or the Daily
+Photo folder; sync copies recipe photos both ways.
 
-## Get website data on the Mac app
+## Sync the website and the Mac app
 
-Your Mac app can copy the website data by itself. This goes one way: website → Mac.
+Life OS keeps your Mac and website data together. New data on one side is added to the other
+side. Nothing is replaced.
 
 1. In Railway, open the `life-os` service → **Variables** and add:
    - `LIFEOS_SYNC_KEY` = a long random string (16 or more characters).
 
    Click **Deploy**.
-2. On the Mac app, open **Settings → Website data**. Type your website link (for example
+2. On the Mac app, open **Settings → Website sync**. Type your website link (for example
    `https://your-site.up.railway.app`). Paste the same value as the sync key. Click **Save**.
-3. Click **Get data now**. Life OS copies the website data to the Mac and saves a safety copy of
-   the old Mac data first.
+3. Click **Sync now**.
 
-With **Get website data when Life OS opens or comes to the front** on, the Mac app does this
-by itself when it opens or comes to the front. The website link and key stay on the Mac and are
-left out of backup files.
+With **Sync with my website when Life OS opens or comes to the front** on, the Mac app syncs
+by itself. The website link and key stay on the Mac and are left out of backup files.
 
-- The sync replaces the tracker data on the Mac: habit list, ticks, plans, ratings and notes,
-  to-dos, weekly reviews, recipes and recipe photos. Mac settings stay: Daily Photo folder,
-  backup folder, Notion, Google and the sync setup.
-- If this Mac has its own data that is not on the website (before the first copy, or after
-  changes on the Mac), the automatic copy waits. Open **Settings → Website data** and click
-  **Get data now** to replace the Mac data with the website data.
-- Data you add on the Mac does not go to the website. To move it there, use **Download backup**
-  on the Mac and **Restore backup** on the website.
+- The Mac adds new data from the website: habits and ticks, plans, ratings and notes, to-dos,
+  weekly reviews, recipes and recipe photos. The website gets new data from the Mac too: the
+  same lists and recipe photos. A recipe photo goes to the website on the first sync after you
+  save the recipe on the Mac.
+- Your Notion connection copies between the Mac and the website, so you can log workouts and
+  reps on your phone. The Mac app reads the same Notion page, so phone workouts show up on the
+  Mac. The sync key protects the connection in transit, and backup files still leave it out.
+- Sync only adds items and ticks. It does not erase, uncheck, rename or edit items on the other
+  side. To undo or remove an item everywhere, change or delete it on both sides.
+- The Mac keeps its own settings: Daily Photo folder, backup folder and Google Calendar. The
+  website keeps its own settings.
+- **Sync now** saves a safety copy of the Mac data in the backups folder first.
+- If a recipe photo cannot be copied, the recipe still syncs. Life OS tries the photo again on
+  the next sync.
 
 ## Good to know
 

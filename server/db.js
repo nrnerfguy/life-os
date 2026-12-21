@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { HABITS } from './habits.js';
+import { TODO_UID_RE, pickTodoUid } from './todoUid.js';
 
 const here =
   typeof __dirname !== 'undefined' ? __dirname : path.dirname(fileURLToPath(import.meta.url));
@@ -97,6 +98,26 @@ function ensureColumn(table, column, definition) {
 
 ensureColumn('todos', 'due_date', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('recipe_book', 'favorite', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('todos', 'uid', "TEXT NOT NULL DEFAULT ''");
+
+// Give every to-do a stable id, so the Mac and the website can merge their
+// to-do lists without matching by row number. Old rows get an id from their
+// words, due date and creation time.
+export function ensureTodoUids() {
+  const rows = db.prepare('SELECT id, uid, text, created_at, due_date FROM todos ORDER BY id').all();
+  const used = new Set();
+  for (const row of rows) {
+    if (TODO_UID_RE.test(String(row.uid || ''))) used.add(row.uid);
+  }
+  const update = db.prepare('UPDATE todos SET uid = ? WHERE id = ?');
+  for (const row of rows) {
+    if (TODO_UID_RE.test(String(row.uid || ''))) continue;
+    update.run(pickTodoUid({ ...row, uid: '' }, used), row.id);
+  }
+}
+
+ensureTodoUids();
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_todos_uid ON todos(uid) WHERE uid <> ''");
 
 export const getSetting = (key) => {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);

@@ -64,7 +64,7 @@ function savedTab() {
 export default function App() {
   const [tab, setTab] = useState(savedTab);
   const [auth, setAuth] = useState(null);
-  // Bumped when website data lands on this Mac, so the open view loads it again.
+  // Bumped when new website data lands on this Mac, so the open view loads it again.
   const [dataVersion, setDataVersion] = useState(0);
   const active = TABS.find((t) => t.id === tab) || TABS[0];
   const Current = active.View;
@@ -151,8 +151,9 @@ export default function App() {
     };
   }, [open]);
 
-  // On the Mac app, get new website data when the window opens and when it comes
-  // back to the front. The server skips this when sync is off or local data changed.
+  // On the Mac app, sync with the website when the window opens and when it comes
+  // back to the front. New data from each side is added to the other side. The
+  // server skips this when sync is off.
   useEffect(() => {
     if (!open || hosted) return undefined;
     let live = true;

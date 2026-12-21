@@ -554,3 +554,25 @@ test('restore keeps auto backup only when its folder exists here', () => {
     fs.rmSync(outDir, { recursive: true, force: true });
   }
 });
+
+test('backup keeps to-do sync ids and fills ids for old files', () => {
+  cleanTables();
+  db.prepare(
+    "INSERT INTO todos (uid, text, done, due_date, created_at) VALUES ('given-uid-0001', 'Known task', 0, '', '2026-12-20 10:00:00')"
+  ).run();
+  const withUid = backups.buildExportData();
+  assert.equal(withUid.todos[0].uid, 'given-uid-0001');
+  backups.restoreBackup(withUid);
+  assert.equal(db.prepare('SELECT uid FROM todos').get().uid, 'given-uid-0001');
+
+  // An old backup has no ids. Restoring it gives a stable id from the task.
+  const old = backups.buildExportData();
+  delete old.todos[0].uid;
+  delete old.todos[0].id;
+  backups.restoreBackup(old);
+  const first = db.prepare('SELECT uid FROM todos').get().uid;
+  assert.match(first, /^[a-f0-9-]{8,80}$/);
+  backups.restoreBackup(old);
+  assert.equal(db.prepare('SELECT uid FROM todos').get().uid, first);
+  assert.equal(backups.buildExportData().todos[0].uid, first);
+});

@@ -1,14 +1,16 @@
 // Backup files and safe restore. A backup leaves out Notion and Google secrets.
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, dataDir, getSetting, setSetting, deleteSetting } from './db.js';
+import { db, dataDir, ensureTodoUids, getSetting, setSetting, deleteSetting } from './db.js';
 import { GROUPS, HABITS, HABIT_MAP, isValidDate } from './habits.js';
 import { validTimeZone, zoneDateStr } from './clock.js';
 import { SYNC_SECRET_KEYS, SYNC_TRANSIENT_KEYS } from './syncKeys.js';
+import { TODO_UID_RE, pickTodoUid } from './todoUid.js';
 import {
   CUSTOM_KEY_RE,
   HABIT_LABEL_MAX,
   MAX_HABITS,
+  allHabits,
   habitConfigForBackup,
   replaceHabits,
   resetHabitsToDefault,
@@ -68,7 +70,7 @@ export function buildExportData() {
     day_plans: db.prepare('SELECT date, slot, title, done FROM day_plans ORDER BY date, slot').all(),
     days: db.prepare('SELECT date, rating, note FROM days ORDER BY date').all(),
     todos: db
-      .prepare('SELECT id, text, done, due_date, created_at, done_at FROM todos ORDER BY id')
+      .prepare('SELECT id, uid, text, done, due_date, created_at, done_at FROM todos ORDER BY id')
       .all(),
     recipes: db
       .prepare(
@@ -329,6 +331,7 @@ export function validateBackup(data) {
 
   const todos = [];
   const todoSeen = new Set();
+  const todoUidSeen = new Set();
   for (const row of requireArray(data, 'todos')) {
     const text = String(row?.text ?? '').trim();
     if (!text || text.length > 300) fail('This backup has a bad to-do.');
@@ -340,8 +343,15 @@ export function validateBackup(data) {
       if (todoSeen.has(id)) fail('This backup has a duplicate to-do.');
       todoSeen.add(id);
     }
+    const rawUid = typeof row?.uid === 'string' ? row.uid.trim() : '';
+    const uid = TODO_UID_RE.test(rawUid) ? rawUid : '';
+    if (uid) {
+      if (todoUidSeen.has(uid)) fail('This backup has a duplicate to-do.');
+      todoUidSeen.add(uid);
+    }
     todos.push({
       id,
+      uid,
       text,
       done: row?.done ? 1 : 0,
       due_date,
@@ -500,10 +510,9 @@ function writeSafetyOrFail() {
   }
 }
 
-// Replace local trackers, plans, to-dos and recipes with the backup. With
-// keepSettings, this Mac keeps its own settings (photo folder, backup folder and
-// so on), which is what the website copy needs.
-function applyBackup(backup, { keepSettings = false } = {}) {
+// Replace local trackers, plans, to-dos and recipes with the backup. Secret
+// settings (Notion, Google, sign-in, sync) and other settings stay as they are.
+function applyBackup(backup) {
   try {
     db.exec('BEGIN IMMEDIATE');
     db.exec(
@@ -524,11 +533,20 @@ function applyBackup(backup, { keepSettings = false } = {}) {
     for (const row of backup.days) insertDay.run(row.date, row.rating, row.note);
 
     const insertTodo = db.prepare(
-      `INSERT INTO todos (id, text, done, due_date, created_at, done_at)
-       VALUES (?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), ?)`
+      `INSERT INTO todos (id, uid, text, done, due_date, created_at, done_at)
+       VALUES (?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), ?)`
     );
+    const usedUids = new Set();
     for (const row of backup.todos) {
-      insertTodo.run(row.id, row.text, row.done, row.due_date, row.created_at || null, row.done_at);
+      insertTodo.run(
+        row.id,
+        pickTodoUid(row, usedUids),
+        row.text,
+        row.done,
+        row.due_date,
+        row.created_at || null,
+        row.done_at
+      );
     }
 
     const insertRecipe = db.prepare(
@@ -558,39 +576,39 @@ function applyBackup(backup, { keepSettings = false } = {}) {
     );
     for (const row of backup.weekly_reviews) insertWeek.run(row.week_start, row.note);
 
-    if (!keepSettings) {
-      const safeKeys = db
-        .prepare('SELECT key FROM settings')
-        .all()
-        .map((row) => row.key)
-        .filter(isSafeSetting);
-      const deleteRow = db.prepare('DELETE FROM settings WHERE key = ?');
-      for (const key of safeKeys) deleteRow.run(key);
-      const writeRow = db.prepare(
-        'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
-      );
-      // The automatic backup folder may be a Mac path. If that folder is not on this
-      // machine (for example, after a restore on the website), keep automatic backup
-      // off instead of showing an error about a folder that is not there.
-      const backupFolder = backup.settings.find((row) => row.key === 'auto_backup_folder');
-      let folderHere = false;
-      if (backupFolder && backupFolder.value) {
-        try {
-          folderHere = fs.statSync(backupFolder.value).isDirectory();
-        } catch {}
-      }
-      for (const row of backup.settings) {
-        if (!folderHere && (row.key === 'auto_backup_folder' || row.key === 'auto_backup_enabled')) {
-          continue;
-        }
-        writeRow.run(row.key, row.value);
-      }
-
-      // The old run state belongs to the data that was just replaced. The next
-      // timer check starts fresh with the restored folder choice.
-      deleteSetting('auto_backup_last_date');
-      deleteSetting('auto_backup_last_error');
+    // Put back the safe settings from the backup. Secrets (Notion, Google,
+    // sign-in, sync) never come from a backup file, so they stay as they are.
+    const safeKeys = db
+      .prepare('SELECT key FROM settings')
+      .all()
+      .map((row) => row.key)
+      .filter(isSafeSetting);
+    const deleteRow = db.prepare('DELETE FROM settings WHERE key = ?');
+    for (const key of safeKeys) deleteRow.run(key);
+    const writeRow = db.prepare(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    );
+    // The automatic backup folder may be a Mac path. If that folder is not on this
+    // machine (for example, after a restore on the website), keep automatic backup
+    // off instead of showing an error about a folder that is not there.
+    const backupFolder = backup.settings.find((row) => row.key === 'auto_backup_folder');
+    let folderHere = false;
+    if (backupFolder && backupFolder.value) {
+      try {
+        folderHere = fs.statSync(backupFolder.value).isDirectory();
+      } catch {}
     }
+    for (const row of backup.settings) {
+      if (!folderHere && (row.key === 'auto_backup_folder' || row.key === 'auto_backup_enabled')) {
+        continue;
+      }
+      writeRow.run(row.key, row.value);
+    }
+
+    // The old run state belongs to the data that was just replaced. The next
+    // timer check starts fresh with the restored folder choice.
+    deleteSetting('auto_backup_last_date');
+    deleteSetting('auto_backup_last_error');
 
     db.exec('COMMIT');
   } catch (err) {
@@ -616,18 +634,325 @@ export function restoreBackup(data) {
   };
 }
 
-// Put the website data on this Mac. Replaces the tracker data and keeps this
-// Mac's own settings (photo folder, backup folder, Notion, Google, sync setup).
-// Writes a safety copy first.
-export function restoreWebsiteData(data) {
+// ---------- merging two data files (Mac app and website) ----------
+
+export function emptyAdded() {
+  return { habits: 0, habitTicks: 0, planItems: 0, days: 0, todos: 0, recipes: 0, weeklyReviews: 0 };
+}
+
+function jsonIsEmpty(raw, fallback) {
+  try {
+    const value = JSON.parse(raw || fallback);
+    if (Array.isArray(value)) return value.length === 0;
+    return !value || typeof value !== 'object' || Object.keys(value).length === 0;
+  } catch {
+    return true;
+  }
+}
+
+// Add the incoming tracker data to this data file. Nothing local is replaced or
+// erased: new habits, ticks, plans, days, to-dos, recipes and weekly reviews
+// join the local ones, and empty details fill in. Local settings never change.
+function mergeIntoDb(backup, { localImageExists = null, missingImages = new Set() } = {}) {
+  ensureTodoUids();
+  const added = emptyAdded();
+  let changed = 0;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+
+    // Habit list: add habits this data file does not have. Local names and
+    // order stay as they are.
+    if (backup.habits) {
+      const current = allHabits();
+      const have = new Set(current.map((habit) => habit.key));
+      let nextPos = db
+        .prepare('SELECT COALESCE(MAX(position), -1) + 1 AS next FROM daily_habits')
+        .get().next;
+      const insertHabit = db.prepare(
+        `INSERT INTO daily_habits (key, label, group_key, position, hidden, special, slot)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const row of backup.habits) {
+        if (have.has(row.key) || have.size >= MAX_HABITS) continue;
+        const def = HABIT_MAP[row.key];
+        if (def?.special) {
+          insertHabit.run(row.key, def.label, def.group, nextPos, 0, def.special, def.slot ?? null);
+        } else {
+          insertHabit.run(row.key, row.label, row.group, nextPos, row.hidden ? 1 : 0, '', null);
+        }
+        have.add(row.key);
+        nextPos += 1;
+        added.habits += 1;
+        changed += 1;
+      }
+    }
+    const habitKeys = new Set(allHabits().map((habit) => habit.key));
+
+    // Habit ticks: keep the ticks from both sides.
+    const insertTick = db.prepare('INSERT OR IGNORE INTO track_ticks (habit, date) VALUES (?, ?)');
+    for (const row of backup.habit_ticks) {
+      if (!habitKeys.has(row.habit)) continue;
+      const info = insertTick.run(row.habit, row.date);
+      if (Number(info.changes) > 0) {
+        added.habitTicks += 1;
+        changed += 1;
+      }
+    }
+
+    // Day plans: keep local plans. A new task fills its slot when that slot is
+    // free, or another free slot on the same day. A task on both sides copies a
+    // tick from either side.
+    const plansByDate = new Map();
+    for (const row of db.prepare('SELECT date, slot, title, done FROM day_plans').all()) {
+      if (!plansByDate.has(row.date)) plansByDate.set(row.date, new Map());
+      plansByDate.get(row.date).set(row.slot, { title: row.title, done: row.done });
+    }
+    const insertPlan = db.prepare(
+      'INSERT INTO day_plans (date, slot, title, done) VALUES (?, ?, ?, ?)'
+    );
+    const markPlanDone = db.prepare('UPDATE day_plans SET done = 1 WHERE date = ? AND slot = ?');
+    for (const row of backup.day_plans) {
+      if (!plansByDate.has(row.date)) plansByDate.set(row.date, new Map());
+      const slots = plansByDate.get(row.date);
+      const wanted = row.title.trim();
+      const same = [...slots.entries()].find(([, item]) => item.title.trim() === wanted);
+      if (same) {
+        if (row.done && !same[1].done) {
+          markPlanDone.run(row.date, same[0]);
+          same[1].done = 1;
+          changed += 1;
+        }
+        continue;
+      }
+      let slot = 0;
+      if (!slots.has(row.slot)) slot = row.slot;
+      else {
+        for (let s = 1; s <= 3; s++) {
+          if (!slots.has(s)) {
+            slot = s;
+            break;
+          }
+        }
+      }
+      if (!slot) continue;
+      insertPlan.run(row.date, slot, wanted, row.done ? 1 : 0);
+      slots.set(slot, { title: wanted, done: row.done });
+      added.planItems += 1;
+      changed += 1;
+    }
+
+    // Days: keep local words. Fill a missing rating or note from the other side.
+    const daysByDate = new Map(
+      db
+        .prepare('SELECT date, rating, note FROM days')
+        .all()
+        .map((row) => [row.date, row])
+    );
+    const insertDay = db.prepare('INSERT INTO days (date, rating, note) VALUES (?, ?, ?)');
+    const updateDay = db.prepare('UPDATE days SET rating = ?, note = ? WHERE date = ?');
+    for (const row of backup.days) {
+      const local = daysByDate.get(row.date);
+      if (!local) {
+        insertDay.run(row.date, row.rating, row.note);
+        daysByDate.set(row.date, { date: row.date, rating: row.rating, note: row.note });
+        added.days += 1;
+        changed += 1;
+      } else {
+        const rating = local.rating ?? row.rating;
+        const note = local.note || row.note;
+        if (rating !== local.rating || note !== local.note) {
+          updateDay.run(rating, note, row.date);
+          daysByDate.set(row.date, { date: row.date, rating, note });
+          added.days += 1;
+          changed += 1;
+        }
+      }
+    }
+
+    // To-dos: match by stable id. Add new ones; mark a task done when either
+    // side did. Local words and due dates stay.
+    const todosByUid = new Map();
+    const usedUids = new Set();
+    for (const row of db
+      .prepare('SELECT id, uid, text, done, due_date, done_at FROM todos ORDER BY id')
+      .all()) {
+      if (!TODO_UID_RE.test(String(row.uid || ''))) continue;
+      todosByUid.set(row.uid, { ...row });
+      usedUids.add(row.uid);
+    }
+    const insertTodo = db.prepare(
+      `INSERT INTO todos (uid, text, done, due_date, created_at, done_at)
+       VALUES (?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), ?)`
+    );
+    const markTodoDone = db.prepare('UPDATE todos SET done = 1, done_at = ? WHERE id = ?');
+    for (const row of backup.todos) {
+      const uid = pickTodoUid(row, usedUids);
+      const local = todosByUid.get(uid);
+      if (!local) {
+        insertTodo.run(uid, row.text, row.done, row.due_date, row.created_at || null, row.done_at);
+        todosByUid.set(uid, { uid, done: row.done, done_at: row.done_at });
+        added.todos += 1;
+        changed += 1;
+      } else if (!local.done && row.done) {
+        const doneAt = row.done_at || new Date().toISOString();
+        markTodoDone.run(doneAt, local.id);
+        local.done = 1;
+        local.done_at = doneAt;
+        changed += 1;
+      }
+    }
+
+    // Recipes: match by link. Add new ones; fill empty details and a missing
+    // photo. Local words and a local photo stay. A photo name that is on
+    // neither side is not kept, so it cannot make the same change on every sync.
+    const recipesByUrl = new Map(
+      db
+        .prepare('SELECT * FROM recipe_book')
+        .all()
+        .map((row) => [row.source_url, row])
+    );
+    const insertRecipe = db.prepare(
+      `INSERT INTO recipe_book
+         (name, source_url, site_name, image_file, servings, ingredients_json, steps_json,
+          nutrition_json, favorite, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))`
+    );
+    const updateRecipe = db.prepare(
+      `UPDATE recipe_book SET site_name = ?, image_file = ?, servings = ?, ingredients_json = ?,
+         steps_json = ?, nutrition_json = ?, favorite = ? WHERE id = ?`
+    );
+    const canTakeImage = (file) =>
+      Boolean(file) &&
+      (!missingImages.has(file) || (localImageExists ? localImageExists(file) : false));
+    for (const row of backup.recipes) {
+      const incomingImage = row.image_file || '';
+      const local = recipesByUrl.get(row.source_url);
+      if (!local) {
+        const imageFile = canTakeImage(incomingImage) ? incomingImage : '';
+        insertRecipe.run(
+          row.name,
+          row.source_url,
+          row.site_name,
+          imageFile,
+          row.servings,
+          row.ingredients_json,
+          row.steps_json,
+          row.nutrition_json,
+          row.favorite,
+          row.created_at || null
+        );
+        recipesByUrl.set(row.source_url, { ...row, image_file: imageFile });
+        added.recipes += 1;
+        changed += 1;
+      } else {
+        let imageFile = local.image_file || '';
+        if (imageFile && localImageExists && !localImageExists(imageFile)) {
+          // The local photo file is gone. Use the other side's photo when it has one.
+          if (incomingImage && incomingImage !== imageFile && canTakeImage(incomingImage)) {
+            imageFile = incomingImage;
+          }
+        } else if (!imageFile && incomingImage && canTakeImage(incomingImage)) {
+          imageFile = incomingImage;
+        }
+        const next = {
+          site_name: local.site_name || row.site_name,
+          image_file: imageFile,
+          servings: local.servings || row.servings,
+          ingredients_json:
+            jsonIsEmpty(local.ingredients_json, '[]') && !jsonIsEmpty(row.ingredients_json, '[]')
+              ? row.ingredients_json
+              : local.ingredients_json,
+          steps_json:
+            jsonIsEmpty(local.steps_json, '[]') && !jsonIsEmpty(row.steps_json, '[]')
+              ? row.steps_json
+              : local.steps_json,
+          nutrition_json:
+            jsonIsEmpty(local.nutrition_json, '{}') && !jsonIsEmpty(row.nutrition_json, '{}')
+              ? row.nutrition_json
+              : local.nutrition_json,
+          favorite: local.favorite || row.favorite ? 1 : 0,
+        };
+        if (
+          next.site_name !== local.site_name ||
+          next.image_file !== local.image_file ||
+          next.servings !== local.servings ||
+          next.ingredients_json !== local.ingredients_json ||
+          next.steps_json !== local.steps_json ||
+          next.nutrition_json !== local.nutrition_json ||
+          next.favorite !== local.favorite
+        ) {
+          updateRecipe.run(
+            next.site_name,
+            next.image_file,
+            next.servings,
+            next.ingredients_json,
+            next.steps_json,
+            next.nutrition_json,
+            next.favorite,
+            local.id
+          );
+          Object.assign(local, next);
+          changed += 1;
+        }
+      }
+    }
+
+    // Weekly reviews: keep local notes. Add a week this data file does not have.
+    const weeks = new Map(
+      db
+        .prepare('SELECT week_start, note FROM weekly_reviews')
+        .all()
+        .map((row) => [row.week_start, row.note])
+    );
+    const insertWeek = db.prepare('INSERT INTO weekly_reviews (week_start, note) VALUES (?, ?)');
+    const updateWeek = db.prepare('UPDATE weekly_reviews SET note = ? WHERE week_start = ?');
+    for (const row of backup.weekly_reviews) {
+      if (!weeks.has(row.week_start)) {
+        insertWeek.run(row.week_start, row.note);
+        weeks.set(row.week_start, row.note);
+        added.weeklyReviews += 1;
+        changed += 1;
+      } else if (!weeks.get(row.week_start) && row.note) {
+        updateWeek.run(row.note, row.week_start);
+        weeks.set(row.week_start, row.note);
+        changed += 1;
+      }
+    }
+
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {}
+    throw err;
+  }
+  return { added, changed };
+}
+
+// Add the website data to this Mac. Nothing on the Mac is replaced or erased.
+// missingImages lists photo names the website does not have a file for. With
+// safetyCopy, save a copy of the Mac data first (used for Sync now).
+export function mergeWebsiteData(data, { safetyCopy = false, missingImages = [] } = {}) {
   const backup = validateBackup(data);
-  const safetyFile = writeSafetyOrFail();
-  applyBackup(backup, { keepSettings: true });
-  return {
-    version: backup.version,
-    exported_at: backup.exported_at,
-    counts: countsFor(backup),
-    safety_file: path.basename(safetyFile),
-    images: backup.recipes.map((row) => row.image_file).filter(Boolean),
-  };
+  const safetyFile = safetyCopy ? writeSafetyOrFail() : '';
+  const imagesDir = path.join(dataDir, 'recipe-images');
+  const { added, changed } = mergeIntoDb(backup, {
+    localImageExists: (file) => fs.existsSync(path.join(imagesDir, file)),
+    missingImages: new Set(Array.isArray(missingImages) ? missingImages : []),
+  });
+  const images = db
+    .prepare("SELECT image_file FROM recipe_book WHERE image_file <> ''")
+    .all()
+    .map((row) => row.image_file);
+  return { added, changed, safety_file: safetyFile ? path.basename(safetyFile) : '', images };
+}
+
+// Add the Mac data to the website. The website keeps its own settings.
+export function mergeMacData(data) {
+  const backup = validateBackup(data);
+  const imagesDir = path.join(dataDir, 'recipe-images');
+  const { added, changed } = mergeIntoDb(backup, {
+    localImageExists: (file) => fs.existsSync(path.join(imagesDir, file)),
+  });
+  return { added, changed };
 }

@@ -1,12 +1,12 @@
-// Website data on the Mac app (one way: website -> this Mac).
-// The website serves its backup data to the Mac app when LIFEOS_SYNC_KEY is set
-// and the request carries the same key. The Mac app keeps the website link and
-// key in its own data file, never in backup files.
+// Sync between the website and the Mac app. New data from one side is added to
+// the other side; nothing is replaced. The website serves its data when
+// LIFEOS_SYNC_KEY is set and the request carries the same key. The Mac app keeps
+// the website link and key in its own data file, never in backup files.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { dataDir, db, deleteSetting, getSetting, setSetting } from './db.js';
-import { BackupError, buildExportData, restoreWebsiteData, validateBackup } from './backups.js';
+import { BackupError, buildExportData, emptyAdded, mergeWebsiteData } from './backups.js';
 import { SYNC_SECRET_KEYS, SYNC_TRANSIENT_KEYS } from './syncKeys.js';
 
 export class SyncError extends Error {
@@ -17,7 +17,7 @@ export class SyncError extends Error {
   }
 }
 
-// ---------- website side: key-protected export ----------
+// ---------- website side: key-protected data sharing ----------
 
 export function syncKeyOn() {
   return String(process.env.LIFEOS_SYNC_KEY || '').trim().length > 0;
@@ -37,7 +37,16 @@ export function syncKeyValid(req) {
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 const IMAGE_FILE_RE = /^[a-f0-9]{16}\.(jpg|jpeg|png|webp|gif|avif)$/;
+const IMAGE_TYPES = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  avif: 'image/avif',
+};
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+const NOTION_TOKEN_RE = /^[\x21-\x7e]{10,500}$/;
 const SYNC_SETTING_KEYS = [...SYNC_SECRET_KEYS, ...SYNC_TRANSIENT_KEYS];
 
 // Accept "my-site.up.railway.app" or a full link. Use only the site address.
@@ -75,48 +84,6 @@ export function websiteSyncAuto() {
   return getSetting('sync_auto') !== '0';
 }
 
-// A short fingerprint of the Mac's tracker data. It shows whether this Mac has
-// changes since the last sync, so an automatic sync never replaces them silently.
-function fingerprint(data) {
-  const backup = validateBackup(data);
-  const shape = {
-    habits: backup.habits,
-    habit_ticks: backup.habit_ticks,
-    day_plans: backup.day_plans,
-    days: backup.days,
-    todos: backup.todos,
-    recipes: backup.recipes,
-    weekly_reviews: backup.weekly_reviews,
-  };
-  return crypto.createHash('sha256').update(JSON.stringify(shape)).digest('hex');
-}
-
-function currentFingerprint() {
-  return fingerprint(buildExportData());
-}
-
-function macHasTrackerData() {
-  const count = (table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
-  return (
-    count('track_ticks') +
-      count('day_plans') +
-      count('days') +
-      count('todos') +
-      count('recipe_book') +
-      count('weekly_reviews') >
-    0
-  );
-}
-
-// True when an automatic copy would replace Mac data without the user choosing
-// it: the Mac has its own data before the first sync, or it changed since the
-// last sync. Get data now (a click) always goes ahead.
-function syncNeedsManual() {
-  const stored = getSetting('sync_mac_hash') || '';
-  if (!stored) return macHasTrackerData();
-  return stored !== currentFingerprint();
-}
-
 export function websiteSyncStatus() {
   return {
     configured: websiteSyncConfigured(),
@@ -124,7 +91,6 @@ export function websiteSyncStatus() {
     auto: websiteSyncAuto(),
     last_at: getSetting('sync_last_at') || '',
     last_error: getSetting('sync_last_error') || '',
-    local_changed: websiteSyncConfigured() && syncNeedsManual(),
   };
 }
 
@@ -147,13 +113,13 @@ export function saveWebsiteSync({ url, key, auto }) {
     // A different website starts fresh.
     deleteSetting('sync_last_at');
     deleteSetting('sync_last_error');
-    deleteSetting('sync_mac_hash');
   } else if (cleanKey && cleanKey !== prevKey) {
     deleteSetting('sync_last_error');
   }
   setSetting('sync_url', cleanUrl);
   setSetting('sync_key', nextKey);
   setSetting('sync_auto', auto === undefined ? '1' : auto ? '1' : '0');
+  deleteSetting('sync_mac_hash');
   return websiteSyncStatus();
 }
 
@@ -165,6 +131,15 @@ export function clearWebsiteSync() {
 function failSync(message, status = 502) {
   setSetting('sync_last_error', message);
   throw new SyncError(message, status);
+}
+
+// The Notion connection on this Mac, sent to the website so workouts can be
+// logged there too. The website keeps it out of backup files.
+function macNotionConnection() {
+  const token = String(getSetting('notion_token') || process.env.NOTION_TOKEN || '').trim();
+  const pageTitle =
+    String(getSetting('notion_page_title') || 'Workout Weight').trim() || 'Workout Weight';
+  return { token: NOTION_TOKEN_RE.test(token) ? token : '', pageTitle };
 }
 
 async function copyRecipeImages(base, key, files) {
@@ -196,20 +171,61 @@ async function copyRecipeImages(base, key, files) {
   return copied;
 }
 
-// Copy the website data onto this Mac. With auto, do nothing when this Mac has
-// changes since the last sync; the user can then choose Get data now.
-export async function pullWebsiteData({ auto = false } = {}) {
+// Send recipe photos that the website does not have yet.
+async function sendRecipeImages(base, key, files) {
+  const dir = path.join(dataDir, 'recipe-images');
+  let sent = 0;
+  for (const file of files || []) {
+    if (!IMAGE_FILE_RE.test(file)) continue;
+    let bytes;
+    try {
+      bytes = fs.readFileSync(path.join(dir, file));
+    } catch {
+      continue;
+    }
+    if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) continue;
+    const ext = file.split('.').pop().toLowerCase();
+    try {
+      const res = await fetch(`${base}/api/sync/recipe-image/${file}`, {
+        method: 'POST',
+        headers: {
+          'x-lifeos-sync-key': key,
+          'Content-Type': IMAGE_TYPES[ext] || 'application/octet-stream',
+        },
+        body: bytes,
+        signal: AbortSignal.timeout(20000),
+      });
+      if (res.ok) sent += 1;
+    } catch {
+      // Try again on the next sync.
+    }
+  }
+  return sent;
+}
+
+// Sync both ways: send this Mac's data to the website, add the website's new
+// data to this Mac, and copy recipe photos in both directions. Nothing on the
+// Mac or the website is replaced. With safetyCopy, save a copy of the Mac data
+// first (used when the user clicks Sync now).
+export async function syncWithWebsite({ safetyCopy = false } = {}) {
   const base = websiteUrl();
   const key = websiteKey();
   if (!base || !key) throw new SyncError('Add your website link and sync key first.');
-  if (auto && syncNeedsManual()) {
-    return { ok: true, skipped: 'local-changed' };
-  }
 
+  const notion = macNotionConnection();
   let res;
   try {
-    res = await fetch(`${base}/api/sync/export`, {
-      headers: { 'x-lifeos-sync-key': key },
+    res = await fetch(`${base}/api/sync/import`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-lifeos-sync-key': key,
+      },
+      body: JSON.stringify({
+        data: buildExportData(),
+        notion_token: notion.token,
+        notion_page_title: notion.pageTitle,
+      }),
       signal: AbortSignal.timeout(30000),
     });
   } catch {
@@ -220,47 +236,82 @@ export async function pullWebsiteData({ auto = false } = {}) {
   }
   if (res.status === 404) {
     failSync(
-      'This website cannot send its data yet. Add LIFEOS_SYNC_KEY in Railway and deploy the newest code.'
+      'This website cannot sync with your Mac yet. Add LIFEOS_SYNC_KEY in Railway and deploy the newest code.'
     );
   }
-  if (!res.ok) failSync('The website could not send its data. Try again in a moment.');
+  if (!res.ok) {
+    let message = '';
+    try {
+      message = String((await res.json())?.error || '');
+    } catch {}
+    failSync(message || 'The website could not sync. Try again in a moment.');
+  }
 
-  let data;
+  let reply;
   try {
-    data = await res.json();
+    reply = await res.json();
   } catch {
     failSync('The website sent data that Life OS could not read. Check the website link.');
   }
+  if (!reply || reply.ok !== true || !reply.data) {
+    failSync('The website sent data that Life OS could not read. Check the website link.');
+  }
 
-  let result;
+  const missingImages = Array.isArray(reply.images_needed) ? reply.images_needed : [];
+  let merged;
   try {
-    result = restoreWebsiteData(data);
+    merged = mergeWebsiteData(reply.data, { safetyCopy, missingImages });
   } catch (err) {
     if (err instanceof BackupError) failSync(err.message, err.status || 400);
     throw err;
   }
 
-  const imagesCopied = await copyRecipeImages(base, key, result.images);
-  // A photo that did not arrive must not leave a broken image on the Mac. Clear
-  // the name; the next sync tries again from the website copy.
+  // Photos from the website. A photo that did not arrive must not leave a
+  // broken image on the Mac. Clear the name; the next sync tries again.
+  const imagesCopied = await copyRecipeImages(base, key, merged.images);
   let imagesSkipped = 0;
   const imagesDir = path.join(dataDir, 'recipe-images');
   const clearImage = db.prepare('UPDATE recipe_book SET image_file = ? WHERE image_file = ?');
-  for (const file of result.images || []) {
+  for (const file of merged.images || []) {
     if (!IMAGE_FILE_RE.test(file)) continue;
     if (fs.existsSync(path.join(imagesDir, file))) continue;
     clearImage.run('', file);
     imagesSkipped += 1;
   }
+
+  // Photos from this Mac that the website does not have yet.
+  const imagesUploaded = await sendRecipeImages(base, key, reply.images_needed || []);
+
+  // If this Mac has no Notion connection, take the one from the website. Then
+  // workouts logged on the phone show up on this Mac too.
+  let notionAdded = false;
+  const haveNotion = String(getSetting('notion_token') || process.env.NOTION_TOKEN || '').trim();
+  const siteToken = String(reply.notion_token || '').trim();
+  if (!haveNotion && NOTION_TOKEN_RE.test(siteToken)) {
+    setSetting('notion_token', siteToken);
+    const siteTitle = String(reply.notion_page_title || '').trim() || 'Workout Weight';
+    if (siteTitle === 'Workout Weight') deleteSetting('notion_page_title');
+    else setSetting('notion_page_title', siteTitle);
+    deleteSetting('notion_page_id');
+    deleteSetting('notion_table_id');
+    db.prepare('DELETE FROM notion_snapshots WHERE id = 1').run();
+    notionAdded = true;
+  }
+
   setSetting('sync_last_at', new Date().toISOString());
   deleteSetting('sync_last_error');
-  setSetting('sync_mac_hash', currentFingerprint());
+  const sent = reply.added && typeof reply.added === 'object' ? reply.added : emptyAdded();
   return {
     ok: true,
-    applied: true,
-    counts: result.counts,
-    safety_file: result.safety_file,
+    synced: true,
+    applied: merged.changed > 0 || notionAdded,
+    changed: merged.changed,
+    added: merged.added,
+    sent: { ...emptyAdded(), ...sent },
+    notion_added: notionAdded,
+    safety_file: merged.safety_file,
     images_copied: imagesCopied,
+    images_uploaded: imagesUploaded,
     images_skipped: imagesSkipped,
   };
 }

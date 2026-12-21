@@ -44,6 +44,7 @@ import {
   autoBackupFolder,
   autoBackupStatus,
   buildExportData,
+  mergeMacData,
   previewBackup,
   restoreBackup,
   runAutoBackup,
@@ -52,14 +53,15 @@ import {
 import {
   SyncError,
   clearWebsiteSync,
-  pullWebsiteData,
   saveWebsiteSync,
   syncKeyOn,
   syncKeyValid,
+  syncWithWebsite,
   websiteSyncAuto,
   websiteSyncConfigured,
   websiteSyncStatus,
 } from './sync.js';
+import { newTodoUid } from './todoUid.js';
 import { scanPhotos, photoFolder } from './photos.js';
 import * as notion from './notion.js';
 import * as google from './google.js';
@@ -76,6 +78,9 @@ const PORT = Number(process.env.PORT || 3145);
 const HOST = process.env.HOST || '127.0.0.1';
 const IMAGES_DIR = path.join(dataDir, 'recipe-images');
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const SYNC_IMAGE_RE = /^[a-f0-9]{16}\.(jpg|jpeg|png|webp|gif|avif)$/;
+const SYNC_IMAGE_MAX = 15 * 1024 * 1024;
+const NOTION_CACHE_KEYS = ['notion_page_id', 'notion_table_id'];
 
 // When the desktop app starts this server, stop if the app is gone (for example after Force Quit).
 const parentPid = Number(process.env.LIFE_OS_PARENT_PID || 0);
@@ -160,10 +165,36 @@ app.get('/api/device-code', (req, res) => {
   res.json({ secret, code: state.code, secondsLeft: state.secondsLeft });
 });
 
-// ---------- website data on the Mac app (one way: website -> this Mac) ----------
+// ---------- sync between the website and the Mac app ----------
 
-// The website serves its data to the Mac app when LIFEOS_SYNC_KEY is set and the
-// request carries the same key. Without the key, these routes are not there.
+// Both apps use these routes with the sync key: LIFEOS_SYNC_KEY on the website
+// and the same key typed in the Mac app. Without the key, these routes are not there.
+
+function recipeImagesNeeded() {
+  return db
+    .prepare("SELECT DISTINCT image_file FROM recipe_book WHERE image_file <> ''")
+    .all()
+    .map((row) => row.image_file)
+    .filter((file) => SYNC_IMAGE_RE.test(file) && !fs.existsSync(path.join(IMAGES_DIR, file)));
+}
+
+// Save the Notion connection that came from the Mac app, so workouts can be
+// logged on the website too. The token never goes into a backup file.
+function acceptNotionFromMac(rawToken, rawTitle) {
+  const token = String(rawToken || '').trim();
+  if (!/^[\x21-\x7e]{10,500}$/.test(token)) return false;
+  const title = String(rawTitle || '').trim().slice(0, 200) || 'Workout Weight';
+  const prevToken = getSetting('notion_token') || '';
+  const prevTitle = getSetting('notion_page_title') || 'Workout Weight';
+  if (token === prevToken && title === prevTitle) return false;
+  setSetting('notion_token', token);
+  if (title === 'Workout Weight') deleteSetting('notion_page_title');
+  else setSetting('notion_page_title', title);
+  for (const key of NOTION_CACHE_KEYS) deleteSetting(key);
+  db.prepare('DELETE FROM notion_snapshots WHERE id = 1').run();
+  return true;
+}
+
 app.get('/api/sync/export', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (!syncKeyOn()) return res.status(404).json({ error: 'Not found.' });
@@ -171,18 +202,79 @@ app.get('/api/sync/export', (req, res) => {
   res.json(buildExportData());
 });
 
+// The Mac sends its data here. The website adds what is new and sends back all
+// of its data, so the Mac can add what is new there. Nothing is replaced.
+app.post('/api/sync/import', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!syncKeyOn()) return res.status(404).json({ error: 'Not found.' });
+  if (!syncKeyValid(req)) return res.status(401).json({ error: 'The sync key is not right.' });
+  let merged;
+  try {
+    merged = mergeMacData(req.body?.data);
+  } catch (err) {
+    if (err instanceof BackupError) return res.status(err.status || 400).json({ error: err.message });
+    console.error('Sync merge failed:', err);
+    return res.status(500).json({ error: 'Life OS could not add the Mac data. Try again.' });
+  }
+  const notionLinked = acceptNotionFromMac(req.body?.notion_token, req.body?.notion_page_title);
+  const siteNotion = notionConfig();
+  res.json({
+    ok: true,
+    added: merged.added,
+    changed: merged.changed,
+    data: buildExportData(),
+    images_needed: recipeImagesNeeded(),
+    notion_linked: notionLinked,
+    notion_token: siteNotion.token,
+    notion_page_title: siteNotion.pageTitle,
+  });
+});
+
 app.get('/api/sync/recipe-image/:file', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (!syncKeyOn()) return res.status(404).json({ error: 'Not found.' });
   if (!syncKeyValid(req)) return res.status(401).json({ error: 'The sync key is not right.' });
   const file = String(req.params.file || '');
-  if (!/^[a-f0-9]{16}\.(jpg|jpeg|png|webp|gif|avif)$/.test(file)) {
+  if (!SYNC_IMAGE_RE.test(file)) {
     return res.status(404).json({ error: 'Image not found.' });
   }
   const full = path.join(IMAGES_DIR, file);
   if (!fs.existsSync(full)) return res.status(404).json({ error: 'Image not found.' });
   res.sendFile(full);
 });
+
+// A recipe photo from the Mac, so website recipes show the same photo.
+app.post(
+  '/api/sync/recipe-image/:file',
+  express.raw({ type: () => true, limit: '16mb' }),
+  (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!syncKeyOn()) return res.status(404).json({ error: 'Not found.' });
+    if (!syncKeyValid(req)) return res.status(401).json({ error: 'The sync key is not right.' });
+    const file = String(req.params.file || '');
+    if (!SYNC_IMAGE_RE.test(file)) return res.status(400).json({ error: 'Bad image name.' });
+    const type = String(req.headers['content-type'] || '').toLowerCase();
+    if (!type.startsWith('image/')) {
+      return res.status(400).json({ error: 'Send a recipe photo.' });
+    }
+    const bytes = Buffer.isBuffer(req.body) ? req.body : null;
+    if (!bytes || bytes.length === 0) return res.status(400).json({ error: 'The photo is empty.' });
+    if (bytes.length > SYNC_IMAGE_MAX) {
+      return res.status(413).json({ error: 'That recipe photo is too large.' });
+    }
+    try {
+      fs.mkdirSync(IMAGES_DIR, { recursive: true });
+      const dest = path.join(IMAGES_DIR, file);
+      const temp = `${dest}.tmp-${process.pid}-${Date.now()}`;
+      fs.writeFileSync(temp, bytes);
+      fs.renameSync(temp, dest);
+      res.json({ ok: true, file });
+    } catch (err) {
+      console.error('Recipe photo save failed:', err);
+      res.status(500).json({ error: 'Life OS could not save the recipe photo.' });
+    }
+  }
+);
 
 // The next routes belong to the Mac app only. The website never serves them.
 function macOnly(req, res) {
@@ -221,17 +313,18 @@ app.post('/api/sync/website/run', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (!macOnly(req, res)) return;
   try {
-    const result = await pullWebsiteData();
-    if (result && result.applied) autoBackupTick(true);
+    const result = await syncWithWebsite({ safetyCopy: true });
+    if (result && result.changed > 0) autoBackupTick(true);
     res.json(result);
   } catch (err) {
     if (err instanceof SyncError) return res.status(err.status || 400).json({ error: err.message });
     console.error('Website sync failed:', err);
-    res.status(500).json({ error: 'Life OS could not get the website data. Try again in a moment.' });
+    res.status(500).json({ error: 'Life OS could not sync with your website. Try again in a moment.' });
   }
 });
 
-// Called when the Mac app opens. Quiet: errors stay in the sync card, not here.
+// Called when the Mac app opens and comes to the front. Quiet: errors stay in
+// the sync card, not here.
 app.post('/api/sync/website/auto', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (!macOnly(req, res)) return;
@@ -239,12 +332,12 @@ app.post('/api/sync/website/auto', async (req, res) => {
     return res.json({ ok: true, skipped: 'off' });
   }
   try {
-    const result = await pullWebsiteData({ auto: true });
-    if (result && result.applied) autoBackupTick(true);
+    const result = await syncWithWebsite();
+    if (result && result.changed > 0) autoBackupTick(true);
     res.json(result);
   } catch (err) {
     if (!(err instanceof SyncError)) console.error('Website sync failed:', err);
-    const error = err instanceof SyncError ? err.message : 'Life OS could not get the website data.';
+    const error = err instanceof SyncError ? err.message : 'Life OS could not sync with your website.';
     res.json({ ok: false, skipped: 'error', error });
   }
 });
@@ -481,7 +574,8 @@ app.post('/api/todos', (req, res) => {
   if (checked.error) return res.status(400).json({ error: checked.error });
   const due = checkedTodoDueDate(req);
   if (due.error) return res.status(400).json({ error: due.error });
-  db.prepare('INSERT INTO todos (text, done, due_date) VALUES (?, 0, ?)').run(
+  db.prepare('INSERT INTO todos (uid, text, done, due_date) VALUES (?, ?, 0, ?)').run(
+    newTodoUid(),
     checked.text,
     due.due_date
   );
@@ -1012,8 +1106,6 @@ app.get('/api/next-up', async (req, res) => {
 
 // ---------- Notion workouts ----------
 
-const NOTION_CACHE_KEYS = ['notion_page_id', 'notion_table_id'];
-
 function notionConfig() {
   const token = (getSetting('notion_token') || process.env.NOTION_TOKEN || '').trim();
   const pageTitle = (getSetting('notion_page_title') || 'Workout Weight').trim() || 'Workout Weight';
@@ -1309,6 +1401,12 @@ app.post('/api/notion/cells/clear', async (req, res) => {
 
 // ---------- recipes ----------
 
+// Show a recipe photo only when the file is here, so a missing photo never
+// shows as a broken image.
+function recipeImageFileExists(file) {
+  return Boolean(file) && SYNC_IMAGE_RE.test(file) && fs.existsSync(path.join(IMAGES_DIR, file));
+}
+
 function recipeToClient(row) {
   let ingredients = [];
   let steps = [];
@@ -1327,7 +1425,9 @@ function recipeToClient(row) {
     name: row.name,
     site_name: row.site_name || '',
     source_url: row.source_url,
-    image_url: row.image_file ? `/api/recipe-images/${row.image_file}` : '',
+    image_url: recipeImageFileExists(row.image_file)
+      ? `/api/recipe-images/${row.image_file}`
+      : '',
     servings: row.servings || '',
     created_at: row.created_at,
     ingredients: Array.isArray(ingredients) ? ingredients : [],
