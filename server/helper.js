@@ -52,7 +52,7 @@ export function helperStatus() {
   return { configured: Boolean(token), source, repo: helperRepo() };
 }
 
-async function workflowLookup(repo, token) {
+async function workflowLookup(repo, token, strict) {
   try {
     const res = await fetch(`${apiBase()}/repos/${repo}/contents/${WORKFLOW_FILE}`, {
       headers: {
@@ -63,7 +63,9 @@ async function workflowLookup(repo, token) {
       signal: AbortSignal.timeout(4000),
     });
     if (res.status === 200) return true;
-    if (res.status === 404) return false;
+    // A token without file access can get a 404 for a file that is there.
+    // Only the plain public check can say "not there".
+    if (res.status === 404 && strict) return false;
   } catch {}
   return null;
 }
@@ -77,14 +79,14 @@ export async function helperWorkflowInstalled() {
   const repo = helperRepo();
   const { token } = helperToken();
   if (token) {
-    const withToken = await workflowLookup(repo, token);
+    const withToken = await workflowLookup(repo, token, false);
     if (withToken !== null) return withToken;
   }
   const key = `${apiBase()}|${repo}`;
   if (publicWorkflow.key === key && Date.now() - publicWorkflow.at < 5 * 60 * 1000) {
     return publicWorkflow.installed;
   }
-  const installed = await workflowLookup(repo, '');
+  const installed = await workflowLookup(repo, '', true);
   publicWorkflow = { key, at: Date.now(), installed };
   return installed;
 }
