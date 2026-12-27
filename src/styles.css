@@ -3800,6 +3800,523 @@ a.next-up-title:hover {
     min-width: 0;
     overflow-wrap: anywhere;
   }
+
+  /* Settings on the phone web app: short folded rows instead of long cards. */
+  .view.settings-copy {
+    gap: 12px;
+  }
+
+  .settings-head {
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .settings-head > div {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .helper-trigger {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 44px;
+    margin: 0 -8px 0 0;
+    padding: 10px 8px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 0.84rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .helper-trigger:active {
+    color: var(--green-deep);
+  }
+
+  .helper-trigger:focus-visible {
+    outline: 2px solid var(--green);
+    outline-offset: 2px;
+    border-radius: 8px;
+  }
+
+  .settings-fold.card {
+    padding: 0;
+    gap: 0;
+    border-radius: 14px;
+    overflow: hidden;
+  }
+
+  .settings-fold-head {
+    width: 100%;
+    min-height: 56px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 16px;
+    border: none;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .settings-fold-head:active {
+    background: #f7f8f5;
+  }
+
+  .settings-fold-head:focus-visible {
+    outline: 2px solid var(--green);
+    outline-offset: -2px;
+    border-radius: 14px;
+  }
+
+  .settings-fold-title {
+    font-family: var(--font-display);
+    font-size: 1.2rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+  }
+
+  .settings-fold-summary {
+    margin-left: auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.84rem;
+    color: var(--muted);
+  }
+
+  .settings-fold-summary.on {
+    color: var(--green-deep);
+    font-weight: 600;
+  }
+
+  .settings-fold-chev {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    margin-left: auto;
+    border-right: 1.8px solid #9aa09a;
+    border-bottom: 1.8px solid #9aa09a;
+    transform: rotate(45deg) translateY(-2px);
+    transition: transform 0.2s var(--ease-out);
+  }
+
+  .settings-fold-summary + .settings-fold-chev {
+    margin-left: 2px;
+  }
+
+  .settings-fold.is-open .settings-fold-chev {
+    transform: rotate(-135deg) translateY(-1px);
+  }
+
+  .settings-fold-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px 16px 18px;
+    border-top: 1px solid var(--line-soft);
+    animation: rise-in 0.22s var(--ease-out) backwards;
+  }
+
+  /* The fold row already shows the title. */
+  .settings-fold-body > h2:first-child,
+  .settings-fold-body > .card-head:first-child {
+    display: none;
+  }
+
+  /* Habits inside the fold: fields on top, group and actions below. */
+  .habit-settings .habit-row {
+    display: grid;
+    grid-template-columns: 116px minmax(0, 1fr);
+    grid-template-areas:
+      'name name'
+      'group actions';
+    align-items: center;
+    gap: 8px;
+    padding: 10px 0;
+  }
+
+  .habit-settings .habit-row.is-locked {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .habit-settings .habit-row input {
+    grid-area: name;
+    width: 100%;
+    flex: none;
+  }
+
+  .habit-settings .habit-row select {
+    grid-area: group;
+    width: 100%;
+    flex: none;
+  }
+
+  .habit-settings .habit-row-actions {
+    grid-area: actions;
+    justify-self: end;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    margin-left: 0;
+    gap: 2px;
+  }
+
+  .habit-settings .habit-row-actions .btn.small {
+    padding: 8px 9px;
+  }
+
+  .habit-settings .habit-row-hidden {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+  }
+
+  .habit-settings .habit-row-hidden .habit-row-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .habit-settings .habit-add-form input {
+    flex: 1 1 100%;
+  }
+
+  .habit-settings .habit-add-form select {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+
+  /* Helper: a bottom sheet with a note box and recent notes. */
+  .helper-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    background: rgba(17, 19, 17, 0.4);
+    animation: helper-fade 0.2s var(--ease-out) backwards;
+  }
+
+  .helper-sheet {
+    width: 100%;
+    max-width: 560px;
+    max-height: 88vh;
+    max-height: 88dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    background: var(--card);
+    border-radius: 24px 24px 0 0;
+    padding: 10px 18px calc(22px + env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    box-shadow: 0 -18px 50px -30px rgba(17, 19, 17, 0.45);
+    animation: helper-up 0.26s var(--ease-out) backwards;
+  }
+
+  @keyframes helper-fade {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes helper-up {
+    from {
+      opacity: 0.5;
+      transform: translateY(26px);
+    }
+  }
+
+  .helper-grab {
+    width: 38px;
+    height: 4px;
+    flex: none;
+    margin: 2px auto;
+    border-radius: 999px;
+    background: #d8dbd6;
+  }
+
+  .helper-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .helper-head h2 {
+    font-size: 1.5rem;
+  }
+
+  .helper-close {
+    width: 44px;
+    height: 44px;
+    margin: -8px -10px -8px 0;
+    display: grid;
+    place-items: center;
+    border: none;
+    border-radius: 12px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 1.6rem;
+    line-height: 1;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .helper-close:active {
+    background: #f2f3f0;
+  }
+
+  .helper-close:focus-visible {
+    outline: 2px solid var(--green);
+    outline-offset: 2px;
+  }
+
+  .helper-copy {
+    margin: -4px 0 0;
+    color: var(--muted);
+    font-size: 0.93rem;
+    line-height: 1.45;
+  }
+
+  .helper-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .helper-form textarea {
+    width: 100%;
+    min-height: 118px;
+    resize: vertical;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: #fbfbf9;
+    color: var(--ink);
+    font: inherit;
+    font-size: 16px;
+    line-height: 1.45;
+  }
+
+  .helper-form textarea:focus {
+    outline: 2px solid var(--green);
+    outline-offset: 1px;
+    background: #ffffff;
+  }
+
+  .helper-form .btn.primary {
+    width: 100%;
+    min-height: 48px;
+  }
+
+  .helper-privacy {
+    margin-top: -6px;
+    overflow-wrap: anywhere;
+  }
+
+  .helper-result {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid #bfdccd;
+    border-radius: 14px;
+    background: var(--green-soft);
+    color: var(--green-deep);
+    font-size: 0.9rem;
+  }
+
+  .helper-result p {
+    margin: 0;
+  }
+
+  .helper-recent {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .helper-recent h3 {
+    margin: 0;
+    font-family: var(--font-ui);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .helper-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .helper-item {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 11px 12px;
+    border: 1px solid var(--line-soft);
+    border-radius: 12px;
+    background: #f8f9f6;
+  }
+
+  .helper-item-text {
+    margin: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: 0.92rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .helper-item-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+
+  .helper-state {
+    font-weight: 650;
+    color: var(--muted);
+  }
+
+  .helper-state.sent {
+    color: var(--green-deep);
+  }
+
+  .helper-state.done {
+    color: var(--green);
+  }
+
+  .helper-state.failed {
+    color: var(--danger);
+  }
+
+  .helper-issue-link {
+    color: var(--green-deep);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .helper-item-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+  }
+
+  .helper-item-error {
+    margin: 0;
+    font-size: 0.8rem;
+    line-height: 1.4;
+    color: var(--danger);
+  }
+
+  .helper-setup {
+    border-top: 1px solid var(--line-soft);
+    padding-top: 4px;
+  }
+
+  .helper-setup-toggle {
+    width: 100%;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 2px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 0.86rem;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .helper-setup-chev {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-right: 1.8px solid #9aa09a;
+    border-bottom: 1.8px solid #9aa09a;
+    transform: rotate(45deg) translateY(-2px);
+    transition: transform 0.2s var(--ease-out);
+  }
+
+  .helper-setup-toggle[aria-expanded='true'] .helper-setup-chev {
+    transform: rotate(-135deg) translateY(-1px);
+  }
+
+  .helper-setup-body {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 2px 2px 6px;
+  }
+
+  .helper-setup-body .hint {
+    overflow-wrap: anywhere;
+  }
+
+  .helper-setup-steps {
+    margin: 0;
+    padding-left: 1.15rem;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 0.86rem;
+    line-height: 1.45;
+    color: var(--text);
+  }
+
+  .helper-token-form {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .helper-token-form input {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .helper-token-form .btn {
+    flex: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

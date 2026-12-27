@@ -71,6 +71,21 @@ by itself. The website link and key stay on the Mac and are left out of backup f
 - If a recipe photo cannot be copied, the recipe still syncs. Life OS tries the photo again on
   the next sync.
 
+## Helper on the phone
+
+The Settings page on the phone has a small **Helper** button. Type a fix or a new idea, then
+tap **Send to Helper**. Life OS saves the note and posts it as an issue in your `life-os` repo
+on GitHub. In your next chat, tell the Helper to check Helper notes. The posted issue number
+shows in the Helper sheet. When the issue closes, the note shows **Done**.
+
+- **One-tap send:** make a GitHub fine-grained token for `nrnerfguy/life-os` with **Issues** read
+  and write. On your phone, open **Settings → Helper → Set up one-tap send** and paste the token.
+  You can also set `LIFEOS_HELPER_TOKEN` in Railway → Variables.
+- **Without a token:** Life OS saves the note and shows a **Post on GitHub** button that opens a
+  ready issue in your browser. Post it there, then tell the Helper in chat to check Helper notes.
+- Notes are public in the repo. Do not add private data.
+- The token stays on the server and is left out of backup files.
+
 ## Good to know
 
 - The Free plan includes $5 of usage each month, 1 project, and one 0.5 GB volume. If the usage

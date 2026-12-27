@@ -74,6 +74,15 @@ CREATE TABLE IF NOT EXISTS weekly_reviews (
   note TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS helper_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  text TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  issue_number INTEGER,
+  issue_url TEXT NOT NULL DEFAULT '',
+  issue_state TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT ''
+);
 `);
 
 // The first run gets the original daily routine. After that, Settings owns the

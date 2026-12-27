@@ -1,4 +1,4 @@
-// Backup files and safe restore. A backup leaves out Notion and Google secrets.
+// Backup files and safe restore. A backup leaves out Notion, Google and Helper secrets.
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, dataDir, ensureTodoUids, getSetting, setSetting, deleteSetting } from './db.js';
@@ -17,7 +17,7 @@ import {
 } from './habitConfig.js';
 
 export const BACKUP_VERSION = 6;
-const SECRET_PREFIXES = ['notion_', 'google_'];
+const SECRET_PREFIXES = ['notion_', 'google_', 'helper_'];
 const SECRET_KEYS = new Set(['auth_secret', 'device_code_secret', ...SYNC_SECRET_KEYS]);
 const TRANSIENT_SETTINGS = new Set([
   'photo_reminder_last_sent',
@@ -52,8 +52,9 @@ function isSafeSetting(key) {
   );
 }
 
-// The Notion token, Google credentials, Google tokens, the sign-in secret, the
-// Mac phone-code secret and the website sync setup never go into a backup file.
+// The Notion token, Google credentials, Google tokens, the Helper GitHub token,
+// the sign-in secret, the Mac phone-code secret and the website sync setup never
+// go into a backup file.
 export function exportableSettings() {
   return db
     .prepare('SELECT key, value FROM settings ORDER BY key')

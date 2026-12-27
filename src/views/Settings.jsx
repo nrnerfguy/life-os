@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, timeZoneName } from '../api.js';
+import HelperSheet from '../HelperSheet.jsx';
+import SettingsSection from '../SettingsSection.jsx';
 import Loading from '../Loading.jsx';
 import GoogleSettingsCard from '../GoogleSettingsCard.jsx';
 import HabitsSettingsCard from '../HabitsSettingsCard.jsx';
@@ -26,6 +28,16 @@ const UPDATE_NOTES = {
   starting: { kind: 'info', text: 'Life OS is busy. Try again in a moment.' },
 };
 const UPDATE_ERROR = { kind: 'error', text: 'Could not finish the update check. Try again.' };
+// The phone web app only: touch screens up to 960 px wide, so the Mac app never matches.
+const PHONE_QUERY = '(pointer: coarse) and (max-width: 960px)';
+
+function phoneNow() {
+  try {
+    return window.matchMedia(PHONE_QUERY).matches;
+  } catch {
+    return false;
+  }
+}
 
 function countText(counts) {
   return [
@@ -72,6 +84,10 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
   const [error, setError] = useState('');
   const [tzFixing, setTzFixing] = useState(false);
   const [tzError, setTzError] = useState('');
+  // Phone web app layout: folded rows and the Helper button. The Mac app never matches.
+  const [isPhone, setIsPhone] = useState(phoneNow);
+  const [openFold, setOpenFold] = useState('');
+  const [helperOpen, setHelperOpen] = useState(false);
 
   const [photoFolderSaving, setPhotoFolderSaving] = useState(false);
   const [photoMessage, setPhotoMessage] = useState('');
@@ -85,6 +101,7 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
   const [restoreMessage, setRestoreMessage] = useState('');
   const [restoreError, setRestoreError] = useState('');
   const backupInputRef = useRef(null);
+  const errorRef = useRef(null);
   const canChooseFolder = Boolean(
     window.lifeOS && typeof window.lifeOS.choosePhotoFolder === 'function'
   );
@@ -124,6 +141,50 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
   useEffect(() => {
     loadSettings();
   }, []);
+
+  const phoneWeb = hosted && isPhone;
+
+  // Keep the phone layout in step if the screen turns or changes width.
+  useEffect(() => {
+    let mq;
+    try {
+      mq = window.matchMedia(PHONE_QUERY);
+    } catch {
+      return undefined;
+    }
+    const onChange = () => {
+      setIsPhone(mq.matches);
+      if (!mq.matches) {
+        setOpenFold('');
+        setHelperOpen(false);
+      }
+    };
+    if (mq.addEventListener) mq.addEventListener('change', onChange);
+    else if (mq.addListener) mq.addListener(onChange);
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener('change', onChange);
+      else if (mq.removeListener) mq.removeListener(onChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (phoneWeb) return;
+    setOpenFold('');
+    setHelperOpen(false);
+  }, [phoneWeb]);
+
+  // Show a failed action near the user, not at the top of a long folded card.
+  useEffect(() => {
+    if (!error || !isPhone) return;
+    const alert = errorRef.current;
+    if (alert && typeof alert.scrollIntoView === 'function') {
+      alert.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }, [error, isPhone]);
+
+  function toggleFold(key) {
+    setOpenFold((current) => (current === key ? '' : key));
+  }
 
   async function testConnection() {
     setChecking(true);
@@ -405,14 +466,39 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
 
   return (
     <div className="view settings-copy">
-      <header className="view-head">
+      <header className="view-head settings-head">
         <div>
           <h1 className="view-title">Settings</h1>
-          <p className="view-sub">Connect Notion and Google Calendar, and keep a copy of your data.</p>
+          <p className="view-sub">
+            {phoneWeb
+              ? 'Connect Notion, edit habits, keep backups, and sign out.'
+              : 'Connect Notion and Google Calendar, and keep a copy of your data.'}
+          </p>
         </div>
+        {phoneWeb && (
+          <button type="button" className="helper-trigger" onClick={() => setHelperOpen(true)}>
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8" />
+            </svg>
+            Helper
+          </button>
+        )}
       </header>
 
-      {error && <div className="alert">{error}</div>}
+      {error && (
+        <div className="alert" ref={errorRef}>
+          {error}
+        </div>
+      )}
       {settings.time_zone_data_ok === false && (
         <div className="alert" role="alert">
           {hosted ? (
@@ -445,7 +531,14 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
         </div>
       )}
 
-      <section className="card">
+      <SettingsSection
+        fold={phoneWeb}
+        open={openFold === 'notion'}
+        onToggle={() => toggleFold('notion')}
+        title="Notion"
+        summary={settings.notion_configured ? 'Connected' : 'Not connected'}
+        summaryOn={settings.notion_configured}
+      >
         <div className="card-head">
           <h2>Notion · Workout Weight</h2>
           {settings.notion_configured ? (
@@ -455,9 +548,9 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
           )}
         </div>
         <p className="muted">
-          Life OS syncs your Workout Weight table in Notion in both directions. Weights and reps
-          you enter in Life OS go into the right Notion cell. Edits you make in Notion show up in
-          Life OS when the Workouts page loads or when you press Sync now.
+          {phoneWeb
+            ? 'Sync your Workout Weight table with Notion in both directions.'
+            : 'Life OS syncs your Workout Weight table in Notion in both directions. Weights and reps you enter in Life OS go into the right Notion cell. Edits you make in Notion show up in Life OS when the Workouts page loads or when you press Sync now.'}
         </p>
         <ol className={settings.notion_configured ? 'steps-list hide-mobile' : 'steps-list'}>
           <li>
@@ -489,7 +582,9 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
               onChange={(e) => setToken(e.target.value)}
               placeholder={
                 settings.notion_configured
-                  ? 'Token is saved on this Mac'
+                  ? phoneWeb
+                    ? 'Token is saved on this server'
+                    : 'Token is saved on this Mac'
                   : 'Paste your Notion secret here'
               }
               autoComplete="off"
@@ -554,10 +649,12 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
         )}
         <p className="hint">
           {hosted
-            ? 'The secret is stored in the data folder on this server. Backup files leave it out.'
+            ? phoneWeb
+              ? 'The secret stays on this server. Backup files leave it out.'
+              : 'The secret is stored in the data folder on this server. Backup files leave it out.'
             : 'The secret is stored only in the Life OS data folder on this Mac. Backup files leave it out.'}
         </p>
-      </section>
+      </SettingsSection>
 
       {!hosted && <GoogleSettingsCard />}
 
@@ -658,17 +755,34 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
       </section>
       )}
 
-      <HabitsSettingsCard />
+      <HabitsSettingsCard
+        fold={phoneWeb}
+        open={openFold === 'habits'}
+        onToggle={() => toggleFold('habits')}
+      />
 
-      <section className="card">
+      <SettingsSection
+        fold={phoneWeb}
+        open={openFold === 'backup'}
+        onToggle={() => toggleFold('backup')}
+        title="Backup"
+        summary="Download or restore"
+      >
         <h2>Backup</h2>
-        <p className="muted">
-          Life OS saves a backup file by itself each day. The files sit in the <code>backups</code>{' '}
-          folder inside your data folder, and the app keeps the last 30 days. You can also download
-          a copy now. It holds your habit setup and ticks, daily plans, general to-do list, day
-          ratings and notes, weekly reviews, and saved recipes. Your Notion token and Google
-          connection details are not included.
-        </p>
+        {phoneWeb ? (
+          <p className="muted">
+            Life OS saves a backup file each day. Download a copy or restore a backup file.
+          </p>
+        ) : (
+          <p className="muted">
+            Life OS saves a backup file by itself each day. The files sit in the <code>backups</code>{' '}
+            folder inside your data folder, and the app keeps the last 30 days. You can also download
+            a copy now. It holds your habit setup and ticks, daily plans, general to-do list, day
+            ratings and notes, weekly reviews, and saved recipes. Your Notion token and Google
+            connection details are not included.
+          </p>
+        )}
+        {!phoneWeb && (
         <form className="stack-form auto-backup-form" onSubmit={saveAutoBackup}>
           <h3 className="sub">Automatic backup folder</h3>
           <label className="check reminder-check">
@@ -765,6 +879,7 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
             The file holds the same data as Download backup.
           </p>
         </form>
+        )}
         <div className="row wrap">
           <a
             className="btn primary"
@@ -789,10 +904,12 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
             hidden
           />
         </div>
-        <p className="hint">
-          Restore reads a backup file, shows what it will replace, and saves a safety copy before
-          changing anything. Notion and Google connections stay as they are.
-        </p>
+        {!phoneWeb && (
+          <p className="hint">
+            Restore reads a backup file, shows what it will replace, and saves a safety copy before
+            changing anything. Notion and Google connections stay as they are.
+          </p>
+        )}
         {restoreError && (
           <div className="alert" role="alert">
             {restoreError}
@@ -835,7 +952,7 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
             </div>
           </div>
         )}
-      </section>
+      </SettingsSection>
 
       {!hosted && <WebsiteSyncCard onSynced={onSynced} />}
 
@@ -886,31 +1003,53 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
       )}
 
       {hosted && (
-        <section className="card">
+        <SettingsSection
+          fold={phoneWeb}
+          open={openFold === 'password'}
+          onToggle={() => toggleFold('password')}
+          title="Password"
+          summary="Signed in"
+        >
           <h2>Password</h2>
           <p className="muted">
-            {codeRequired
-              ? 'This Life OS site asks for your password and the 6-digit code from Life OS on your Mac before it shows any data. Your browser stays signed in for 1 year, or until you sign out.'
-              : 'This Life OS site asks for your password before it shows any data. Your browser stays signed in for 1 year, or until you sign out.'}
+            {phoneWeb
+              ? codeRequired
+                ? 'You sign in with your password and the 6-digit code from your Mac. This phone stays signed in for 1 year.'
+                : 'You sign in with your password. This phone stays signed in for 1 year.'
+              : codeRequired
+                ? 'This Life OS site asks for your password and the 6-digit code from Life OS on your Mac before it shows any data. Your browser stays signed in for 1 year, or until you sign out.'
+                : 'This Life OS site asks for your password before it shows any data. Your browser stays signed in for 1 year, or until you sign out.'}
           </p>
           <div className="row wrap">
             <button type="button" className="btn ghost" onClick={onSignOut}>
               Sign out
             </button>
           </div>
-        </section>
+        </SettingsSection>
       )}
 
-      <section className="card">
+      <SettingsSection
+        fold={phoneWeb}
+        open={openFold === 'about'}
+        onToggle={() => toggleFold('about')}
+        title="About"
+      >
         <h2>About</h2>
         {hosted ? (
-          <p className="muted small">
-            Life OS keeps your records in the data folder on its server. It saves a backup file
-            each day in the <code>backups</code> folder inside it. No account is needed beyond
-            your {codeRequired ? 'site password and the code from your Mac' : 'site password'}. Only
-            workout weights and reps go to Notion, and Notion works only after you connect it
-            yourself.
-          </p>
+          phoneWeb ? (
+            <p className="muted small">
+              Life OS keeps your records on this server and saves a backup each day. Only
+              workout weights and reps go to Notion.
+            </p>
+          ) : (
+            <p className="muted small">
+              Life OS keeps your records in the data folder on its server. It saves a backup file
+              each day in the <code>backups</code> folder inside it. No account is needed beyond
+              your {codeRequired ? 'site password and the code from your Mac' : 'site password'}. Only
+              workout weights and reps go to Notion, and Notion works only after you connect it
+              yourself.
+            </p>
+          )
         ) : (
           <p className="muted small">
             Life OS keeps your records in a local data folder on this Mac. The desktop app stores
@@ -920,7 +1059,9 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
             preview. Each one works only after you connect it yourself.
           </p>
         )}
-      </section>
+      </SettingsSection>
+
+      {phoneWeb && <HelperSheet open={helperOpen} onClose={() => setHelperOpen(false)} />}
     </div>
   );
 }

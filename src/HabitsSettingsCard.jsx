@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from './api.js';
+import SettingsSection from './SettingsSection.jsx';
 
 function blankRow(habit) {
   return {
@@ -16,7 +17,7 @@ function blankRow(habit) {
 // Rename, reorder, hide and add daily habits. Ticks stay on the habit key, so
 // a rename or a short break never removes old records. A habit the user added
 // can be deleted, with a clear warning that its ticks go too.
-export default function HabitsSettingsCard() {
+export default function HabitsSettingsCard({ fold = false, open = false, onToggle }) {
   const [groups, setGroups] = useState([]);
   const [habits, setHabits] = useState(null);
   const [newLabel, setNewLabel] = useState('');
@@ -238,7 +239,7 @@ export default function HabitsSettingsCard() {
 
   if (!habits) {
     return (
-      <section className="card">
+      <SettingsSection fold={fold} open={open} onToggle={onToggle} title="Habits">
         <h2>Habits</h2>
         {error ? (
           <div className="alert" role="alert">
@@ -250,18 +251,31 @@ export default function HabitsSettingsCard() {
         ) : (
           <p className="hint">Loading habits…</p>
         )}
-      </section>
+      </SettingsSection>
     );
   }
 
   return (
-    <section className="card habit-settings">
+    <SettingsSection
+      fold={fold}
+      open={open}
+      onToggle={onToggle}
+      title="Habits"
+      summary={`${habits.length} ${habits.length === 1 ? 'habit' : 'habits'}`}
+      className="habit-settings"
+    >
       <h2>Habits</h2>
-      <p className="muted">
-        Rename, reorder, hide or add daily habits. You can delete a habit you added, but its
-        ticks are removed too. Hidden habits keep their old ticks and stop counting until you
-        show them again. Plan, Complete Task #1–#3 and Daily Photo stay fixed.
-      </p>
+      {fold ? (
+        <p className="muted">
+          Rename, reorder, hide or add daily habits. Hidden habits keep their ticks.
+        </p>
+      ) : (
+        <p className="muted">
+          Rename, reorder, hide or add daily habits. You can delete a habit you added, but its
+          ticks are removed too. Hidden habits keep their old ticks and stop counting until you
+          show them again. Plan, Complete Task #1–#3 and Daily Photo stay fixed.
+        </p>
+      )}
       <form className="stack-form" onSubmit={save}>
         {groups.map((group) => {
           const visible = habits.filter((habit) => habit.group === group.key && !habit.hidden);
@@ -416,8 +430,10 @@ export default function HabitsSettingsCard() {
             {adding ? 'Adding…' : 'Add habit'}
           </button>
         </div>
-        <p className="hint">A new habit starts today. It shows in the Tracker and the menu bar panel.</p>
+        <p className="hint">
+          {fold ? 'A new habit starts today.' : 'A new habit starts today. It shows in the Tracker and the menu bar panel.'}
+        </p>
       </form>
-    </section>
+    </SettingsSection>
   );
 }

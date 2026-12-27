@@ -61,6 +61,16 @@ import {
   websiteSyncConfigured,
   websiteSyncStatus,
 } from './sync.js';
+import {
+  HelperError,
+  clearHelperToken,
+  helperStatus,
+  listHelperRequests,
+  refreshHelperIssueStates,
+  saveHelperToken,
+  sendNote,
+  trySendHelperRequest,
+} from './helper.js';
 import { newTodoUid } from './todoUid.js';
 import { scanPhotos, photoFolder } from './photos.js';
 import * as notion from './notion.js';
@@ -1752,6 +1762,67 @@ app.post('/api/photo-reminder/claim', (req, res) => {
   if (!status.shouldNotify) return res.json({ notify: false });
   setSetting('photo_reminder_last_sent', clock.today);
   res.json({ notify: true, date: clock.today, time: status.time });
+});
+
+// ---------- Helper (phone web app) ----------
+
+// Notes from the Helper sheet. Life OS saves each note and posts it as a GitHub
+// issue when a token is set, so the Helper can pick it up.
+app.get('/api/helper', async (req, res) => {
+  try {
+    const status = helperStatus();
+    if (status.configured) await refreshHelperIssueStates();
+    res.json({ ...status, requests: listHelperRequests() });
+  } catch (err) {
+    console.error('Helper load failed:', err);
+    res.status(500).json({ error: 'Life OS could not load the Helper. Try again.' });
+  }
+});
+
+app.post('/api/helper/requests', async (req, res) => {
+  try {
+    const request = await sendNote(req.body?.text);
+    res.status(201).json({ request });
+  } catch (err) {
+    if (err instanceof HelperError) {
+      return res.status(err.status || 400).json({ error: err.message });
+    }
+    console.error('Helper note failed:', err);
+    res.status(500).json({ error: 'Life OS could not save the note. Try again.' });
+  }
+});
+
+app.post('/api/helper/requests/:id/send', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(404).json({ error: 'That note is not there any more.' });
+  }
+  try {
+    const request = await trySendHelperRequest(id);
+    res.json({ request });
+  } catch (err) {
+    if (err instanceof HelperError) {
+      return res.status(err.status || 400).json({ error: err.message });
+    }
+    console.error('Helper resend failed:', err);
+    res.status(500).json({ error: 'Life OS could not send the note. Try again.' });
+  }
+});
+
+app.put('/api/helper/token', async (req, res) => {
+  try {
+    res.json(await saveHelperToken(req.body?.token));
+  } catch (err) {
+    if (err instanceof HelperError) {
+      return res.status(err.status || 400).json({ error: err.message });
+    }
+    console.error('Helper token check failed:', err);
+    res.status(500).json({ error: 'Life OS could not check the token. Try again.' });
+  }
+});
+
+app.delete('/api/helper/token', (req, res) => {
+  res.json(clearHelperToken());
 });
 
 // ---------- settings ----------
