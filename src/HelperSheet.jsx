@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { api } from './api.js';
 
 const FALLBACK_REPO = 'nrnerfguy/life-os';
+const POLL_MS = 8000;
 
 function issueTitle(text) {
   const line = text.split('\n').map((part) => part.trim()).find(Boolean) || 'New note';
@@ -30,17 +31,47 @@ function timeLabel(iso) {
 
 function stateLabel(request) {
   if (request.done) return { text: 'Done', className: 'done' };
+  if (request.state === 'working') return { text: 'Working…', className: 'working' };
+  if (request.state === 'setup') return { text: 'Setup needed', className: 'failed' };
+  if (request.state === 'failed') return { text: 'Not done', className: 'failed' };
   if (request.sent) return { text: 'Posted', className: 'sent' };
   if (request.error) return { text: 'Not posted', className: 'failed' };
   return { text: 'Not posted yet', className: '' };
 }
 
 function postedNotice(request) {
-  return `Posted as issue #${request.issue_number}. Tell the Helper in chat to check it.`;
+  return `Sent as issue #${request.issue_number}. The Helper starts on it by itself.`;
+}
+
+const STALE_MS = 10 * 60 * 1000;
+
+function isStale(request) {
+  // Count from the last state change, so Try again starts a fresh 10 minutes.
+  const since = new Date(request.state_at || request.created_at).getTime();
+  return !Number.isNaN(since) && Date.now() - since > STALE_MS;
+}
+
+function needsHelp(request) {
+  return Boolean(request.sent && !request.done && (request.state === 'failed' || request.state === 'setup'));
+}
+
+// A note still waiting or working after 10 minutes probably lost its run.
+// The user can ask for another try, the same as for a stopped note.
+function isStuck(request) {
+  return Boolean(request.sent && !request.done && !needsHelp(request) && isStale(request));
+}
+
+function isActive(request) {
+  return Boolean(request.sent && !request.done && !needsHelp(request) && !isStale(request));
+}
+
+function canTryAgain(request, configured) {
+  return Boolean(configured && (needsHelp(request) || isStuck(request)));
 }
 
 // Phone web app only. A bottom sheet where the user writes a fix or a new idea.
-// The note is saved on the server and goes to GitHub issues for the Helper.
+// The note is saved on the server and goes to GitHub issues. A GitHub Actions
+// workflow reads the issue, makes the change by itself, and closes the issue.
 export default function HelperSheet({ open, onClose }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -60,16 +91,16 @@ export default function HelperSheet({ open, onClose }) {
   const panelRef = useRef(null);
   const lastFocus = useRef(null);
 
-  async function load() {
-    setLoading(true);
+  async function load(silent = false) {
+    if (!silent) setLoading(true);
     setLoadError('');
     try {
       const result = await api.get('/helper');
       setData(result);
     } catch (err) {
-      setLoadError(err.message);
+      if (!silent) setLoadError(err.message);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
@@ -131,6 +162,25 @@ export default function HelperSheet({ open, onClose }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // While a note is on its way, check GitHub every few seconds so the sheet
+  // moves from Working to Done (or tells the user why it stopped) by itself.
+  const activeKey =
+    open && data
+      ? (data.requests || [])
+          .filter(isActive)
+          .map((item) => `${item.id}:${item.state}`)
+          .join(',')
+      : '';
+  useEffect(() => {
+    if (!activeKey) return undefined;
+    const timer = setInterval(() => {
+      load(true);
+    }, POLL_MS);
+    return () => clearInterval(timer);
+    // Only restart the timer when a note changes state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeKey]);
+
   if (!open) return null;
 
   const repo = data?.repo || FALLBACK_REPO;
@@ -144,6 +194,13 @@ export default function HelperSheet({ open, onClose }) {
         0,
         10
       ),
+    }));
+  }
+
+  function updateRequest(request) {
+    setData((current) => ({
+      ...current,
+      requests: (current?.requests || []).map((item) => (item.id === request.id ? request : item)),
     }));
   }
 
@@ -184,15 +241,26 @@ export default function HelperSheet({ open, onClose }) {
     try {
       const result = await api.post(`/helper/requests/${id}/send`, {});
       const request = result.request;
-      setData((current) => ({
-        ...current,
-        requests: (current?.requests || []).map((item) =>
-          item.id === request.id ? request : item
-        ),
-      }));
+      updateRequest(request);
       setPosted((current) => (current && current.id === request.id ? request : current));
       if (request.sent) setNotice(postedNotice(request));
       else if (request.error) setError(request.error);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId(0);
+    }
+  }
+
+  async function retryIssue(id) {
+    if (busyId) return;
+    setBusyId(id);
+    setError('');
+    setNotice('');
+    setSetupMessage('');
+    try {
+      const result = await api.post(`/helper/requests/${id}/retry`, {});
+      updateRequest(result.request);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -269,15 +337,15 @@ export default function HelperSheet({ open, onClose }) {
           </button>
         </div>
         <p className="helper-copy">
-          Send a fix or a new idea for Life OS. Your note becomes a GitHub issue. Tell the Helper
-          in chat to check it.
+          Send a fix or a new idea for Life OS. The Helper makes the change by itself. Watch the
+          status here.
         </p>
 
         {!data && !loadError && <p className="hint">Loading…</p>}
         {loadError && (
           <div className="alert" role="alert">
             {loadError}{' '}
-            <button type="button" className="btn ghost small" onClick={load} disabled={loading}>
+            <button type="button" className="btn ghost small" onClick={() => load()} disabled={loading}>
               {loading ? 'Trying…' : 'Try again'}
             </button>
           </div>
@@ -308,7 +376,8 @@ export default function HelperSheet({ open, onClose }) {
               </button>
             </form>
             <p className="hint helper-privacy">
-              Your note becomes a public issue in {repo} on GitHub. Do not add private data.
+              Your note becomes a public issue in {repo} on GitHub. The free AI service reads it
+              and the repo code. Do not add private data.
             </p>
             {error && (
               <div className="alert" role="alert">
@@ -383,6 +452,30 @@ export default function HelperSheet({ open, onClose }) {
                         {request.error && !request.sent && (
                           <p className="helper-item-error">{request.error}</p>
                         )}
+                        {needsHelp(request) && (
+                          <p className="helper-item-note">
+                            {request.state === 'setup'
+                              ? 'Automatic changes need the free AI key. Steps are in Helper setup below.'
+                              : 'The Helper could not do this one by itself. Open a chat and ask it to check Helper notes.'}
+                          </p>
+                        )}
+                        {isStuck(request) && (
+                          <p className="helper-item-note">
+                            No answer yet. Tap Try again to run this note once more.
+                          </p>
+                        )}
+                        {canTryAgain(request, configured) && (
+                          <div className="helper-item-actions">
+                            <button
+                              type="button"
+                              className="btn ghost small"
+                              onClick={() => retryIssue(request.id)}
+                              disabled={busyId === request.id}
+                            >
+                              {busyId === request.id ? 'Sending…' : 'Try again'}
+                            </button>
+                          </div>
+                        )}
                       </li>
                     );
                   })}
@@ -401,67 +494,113 @@ export default function HelperSheet({ open, onClose }) {
                   setSetupMessage('');
                 }}
               >
-                <span>{configured ? 'One-tap send is on' : 'Set up one-tap send'}</span>
+                <span>Helper setup</span>
                 <span className="helper-setup-chev" aria-hidden="true" />
               </button>
               {setupOpen && (
                 <div className="helper-setup-body">
-                  {configured ? (
-                    <>
+                  <div className="helper-setup-block">
+                    <h3>Make changes by itself</h3>
+                    {data.workflow_installed === true ? (
                       <p className="hint">
-                        {data.source === 'env'
-                          ? `Notes go to github.com/${repo} with one tap. The token is set in Railway as LIFEOS_HELPER_TOKEN.`
-                          : `Notes go to github.com/${repo} with one tap. The token is saved on this server and left out of backups.`}
+                        The workflow file is on GitHub. You only need the free AI key.
                       </p>
-                      {data.source === 'saved' && (
-                        <button
-                          type="button"
-                          className="btn ghost small"
-                          onClick={removeToken}
-                          disabled={savingToken}
-                        >
-                          {savingToken ? 'Working…' : 'Turn off one-tap send'}
-                        </button>
-                      )}
-                    </>
-                  ) : (
-                    <>
+                    ) : (
                       <p className="hint">
-                        Send notes with one tap: paste a GitHub token for the {repo} repo.
+                        The Helper needs the workflow file on GitHub and a free Google AI Studio
+                        key. GitHub keeps the key. It does not go on this server.
                       </p>
-                      <ol className="helper-setup-steps">
+                    )}
+                    <ol className="helper-setup-steps">
+                      {data.workflow_installed !== true && (
                         <li>
-                          In GitHub, open Settings → Developer settings → Personal access tokens →
-                          Fine-grained tokens.
+                          Tap{' '}
+                          <a href="/api/helper/workflow" target="_blank" rel="noreferrer">
+                            Add workflow file
+                          </a>
+                          , then tap Commit changes on GitHub. Do this once.
                         </li>
-                        <li>Make a token for the {repo} repo with Issues read and write.</li>
-                        <li>Paste it here and save.</li>
-                      </ol>
-                      <form className="helper-token-form" onSubmit={saveToken}>
-                        <input
-                          type="password"
-                          value={token}
-                          onChange={(event) => {
-                            setToken(event.target.value);
-                            if (setupError) setSetupError('');
-                          }}
-                          placeholder="github_pat_…"
-                          aria-label="GitHub token"
-                          autoComplete="off"
-                          autoCapitalize="none"
-                          spellCheck="false"
-                          disabled={savingToken}
-                        />
-                        <button
-                          type="submit"
-                          className="btn soft"
-                          disabled={savingToken || token.trim().length < 20}
+                      )}
+                      <li>
+                        Open{' '}
+                        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">
+                          aistudio.google.com/apikey
+                        </a>{' '}
+                        and make a free API key.
+                      </li>
+                      <li>
+                        Open the{' '}
+                        <a
+                          href={`https://github.com/${repo}/settings/secrets/actions`}
+                          target="_blank"
+                          rel="noreferrer"
                         >
-                          {savingToken ? 'Checking…' : 'Save'}
-                        </button>
-                      </form>
-                    </>
-                  )}
+                          Actions secrets page
+                        </a>{' '}
+                        for {repo}. Tap New repository secret. Name it HELPER_AI_KEY. Paste the key
+                        and save.
+                      </li>
+                    </ol>
+                  </div>
+                  <div className="helper-setup-block">
+                    <h3>One-tap send</h3>
+                    {configured ? (
+                      <>
+                        <p className="hint">
+                          {data.source === 'env'
+                            ? `Notes go to github.com/${repo} with one tap. The token is set in Railway as LIFEOS_HELPER_TOKEN.`
+                            : `Notes go to github.com/${repo} with one tap. The token is saved on this server and left out of backups.`}
+                        </p>
+                        {data.source === 'saved' && (
+                          <button
+                            type="button"
+                            className="btn ghost small"
+                            onClick={removeToken}
+                            disabled={savingToken}
+                          >
+                            {savingToken ? 'Working…' : 'Turn off one-tap send'}
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <p className="hint">
+                          Send notes with one tap: paste a GitHub token for the {repo} repo.
+                        </p>
+                        <ol className="helper-setup-steps">
+                          <li>
+                            In GitHub, open Settings → Developer settings → Personal access tokens →
+                            Fine-grained tokens.
+                          </li>
+                          <li>Make a token for the {repo} repo with Issues read and write.</li>
+                          <li>Paste it here and save.</li>
+                        </ol>
+                        <form className="helper-token-form" onSubmit={saveToken}>
+                          <input
+                            type="password"
+                            value={token}
+                            onChange={(event) => {
+                              setToken(event.target.value);
+                              if (setupError) setSetupError('');
+                            }}
+                            placeholder="github_pat_…"
+                            aria-label="GitHub token"
+                            autoComplete="off"
+                            autoCapitalize="none"
+                            spellCheck="false"
+                            disabled={savingToken}
+                          />
+                          <button
+                            type="submit"
+                            className="btn soft"
+                            disabled={savingToken || token.trim().length < 20}
+                          >
+                            {savingToken ? 'Checking…' : 'Save'}
+                          </button>
+                        </form>
+                      </>
+                    )}
+                  </div>
                   {setupError && (
                     <div className="alert" role="alert">
                       {setupError}

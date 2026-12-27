@@ -4220,6 +4220,10 @@ a.next-up-title:hover {
     color: var(--danger);
   }
 
+  .helper-state.working {
+    color: #8a6d1c;
+  }
+
   .helper-issue-link {
     color: var(--green-deep);
     font-weight: 600;
@@ -4239,6 +4243,14 @@ a.next-up-title:hover {
     font-size: 0.8rem;
     line-height: 1.4;
     color: var(--danger);
+  }
+
+  .helper-item-note {
+    margin: 0;
+    font-size: 0.8rem;
+    line-height: 1.4;
+    color: var(--muted);
+    overflow-wrap: anywhere;
   }
 
   .helper-setup {
@@ -4288,6 +4300,37 @@ a.next-up-title:hover {
   }
 
   .helper-setup-body .hint {
+    overflow-wrap: anywhere;
+  }
+
+  .helper-setup-block {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .helper-setup-block + .helper-setup-block {
+    border-top: 1px solid var(--line-soft);
+    padding-top: 12px;
+  }
+
+  .helper-setup-block h3 {
+    margin: 0;
+    font-family: var(--font-ui);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .helper-setup-body a {
+    color: var(--green-deep);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
     overflow-wrap: anywhere;
   }
 

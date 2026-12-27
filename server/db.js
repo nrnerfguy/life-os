@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS helper_requests (
   issue_number INTEGER,
   issue_url TEXT NOT NULL DEFAULT '',
   issue_state TEXT NOT NULL DEFAULT '',
+  state_at TEXT NOT NULL DEFAULT '',
   last_error TEXT NOT NULL DEFAULT ''
 );
 `);
@@ -108,6 +109,7 @@ function ensureColumn(table, column, definition) {
 ensureColumn('todos', 'due_date', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('recipe_book', 'favorite', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('todos', 'uid', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('helper_requests', 'state_at', "TEXT NOT NULL DEFAULT ''");
 
 // Give every to-do a stable id, so the Mac and the website can merge their
 // to-do lists without matching by row number. Old rows get an id from their

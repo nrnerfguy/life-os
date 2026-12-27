@@ -75,16 +75,53 @@ by itself. The website link and key stay on the Mac and are left out of backup f
 
 The Settings page on the phone has a small **Helper** button. Type a fix or a new idea, then
 tap **Send to Helper**. Life OS saves the note and posts it as an issue in your `life-os` repo
-on GitHub. In your next chat, tell the Helper to check Helper notes. The posted issue number
-shows in the Helper sheet. When the issue closes, the note shows **Done**.
+on GitHub. A GitHub Actions workflow (`.github/workflows/helper.yml`) starts by itself. It
+reads the note, changes the code, runs the build and tests, pushes to `main`, and closes the
+issue. Railway then puts the new commit on your site. The Helper sheet shows **Working…**
+while it runs, then **Done**. You do not need to open a chat.
 
-- **One-tap send:** make a GitHub fine-grained token for `nrnerfguy/life-os` with **Issues** read
-  and write. On your phone, open **Settings → Helper → Set up one-tap send** and paste the token.
-  You can also set `LIFEOS_HELPER_TOKEN` in Railway → Variables.
+Setup has three parts, all done from your phone:
+
+1. **Add the Helper workflow:** on your phone, open **Settings → Helper → Helper setup** and tap
+   **Add workflow file**. GitHub opens a page with `.github/workflows/helper.yml` filled in. Tap
+   **Commit changes**, then **Commit changes** again. You only do this once. GitHub does not let
+   the Helper token add files under `.github/workflows`, so this one tap is yours. The source
+   copy is `scripts/helper-workflow.yml`. If that copy changes later, copy it over the workflow
+   file on GitHub.
+2. **Automatic changes:** make a free API key at
+   [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (Google AI Studio). Open the
+   repo's GitHub page → **Settings → Secrets and variables → Actions → New repository secret**.
+   Name it `HELPER_AI_KEY` and paste the key. The workflow uses the free Gemini API. Optional
+   repo variables: `HELPER_AI_MODEL` (default `gemini-3.8-flash`) and `HELPER_AI_URL` (any
+   OpenAI-compatible base URL).
+3. **One-tap send:** make a GitHub fine-grained token for `nrnerfguy/life-os` with **Issues** read
+   and write. On your phone, open **Settings → Helper → Helper setup** and paste the token under
+   **One-tap send**. You can also set `LIFEOS_HELPER_TOKEN` in Railway → Variables.
+
+What to know:
+
+- GitHub Actions is free for public repos. Each note runs `npm ci`, the build, and the tests.
+- If the build or tests fail, the Helper reads the error and tries to fix it. If it still fails,
+  or the note is too big or unclear, it writes a comment on the issue and marks the note
+  **Not done**. You can tap **Try again** in the sheet, or open a chat with the Helper and ask it
+  to check Helper notes.
+- If a run stops early (a setup step fails, the runner stops, or it takes too long), the workflow
+  marks the issue `helper-failed` and writes a comment, so the note does not sit at **Working…**.
+  If a note shows **Posted** or **Working…** for more than 10 minutes, the sheet offers
+  **Try again** as well.
+- If the AI key is missing or not accepted, the note shows **Setup needed** and the issue says
+  what to do. Add the key or fix it, then tap **Try again**.
+- Google's free tier can use the prompts the model gets to improve Google's products. Your notes
+  and repo are already public. Do not add private data to a note.
 - **Without a token:** Life OS saves the note and shows a **Post on GitHub** button that opens a
-  ready issue in your browser. Post it there, then tell the Helper in chat to check Helper notes.
-- Notes are public in the repo. Do not add private data.
-- The token stays on the server and is left out of backup files.
+  ready issue in your browser. Post it there and the workflow starts by itself.
+- The GitHub token stays on the server and is left out of backup files. The AI key stays in
+  GitHub and is never in the repo.
+- The workflow only runs for issues from `nrnerfguy` whose title starts with `Helper: ` and whose
+  body came from the Helper sheet. It never changes `.github/` or `scripts/helper-agent*`.
+- To run an old note again, tap **Try again** in the sheet (it adds a `/helper retry` comment),
+  or open the issue and add that same comment yourself, or run the **Helper** workflow by hand
+  from the Actions tab with the issue number.
 
 ## Good to know
 

@@ -48,6 +48,8 @@ function startMockGithub() {
     issues: [],
     nextNumber: 7,
     failCreate: false,
+    failComment: false,
+    workflowFile: false,
     closed: new Set(),
     calls: [],
     tokens: new Set([GOOD_TOKEN, READ_ONLY_TOKEN]),
@@ -77,11 +79,20 @@ function startMockGithub() {
         body,
       });
       const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-      if (!state.tokens.has(token)) return send(401, { message: 'Bad credentials' });
       const parts = String(req.url).split('?')[0].split('/').filter(Boolean);
       if (parts[0] !== 'repos' || `${parts[1]}/${parts[2]}` !== state.repo) {
         return send(404, { message: 'Not Found' });
       }
+      // The workflow file check works without a token, like a public repo.
+      if (req.method === 'GET' && parts[3] === 'contents') {
+        if (!state.workflowFile) return send(404, { message: 'Not Found' });
+        return send(200, {
+          type: 'file',
+          name: 'helper.yml',
+          path: '.github/workflows/helper.yml',
+        });
+      }
+      if (!state.tokens.has(token)) return send(401, { message: 'Bad credentials' });
       if (req.method === 'GET' && parts.length === 3) {
         return send(200, { full_name: state.repo, has_issues: true });
       }
@@ -102,9 +113,25 @@ function startMockGithub() {
           state: 'open',
           title: body?.title || '',
           body: body?.body || '',
+          labels: [],
+          comments: [],
         };
         state.issues.push(issue);
         return send(201, issue);
+      }
+      if (req.method === 'POST' && parts[3] === 'issues' && parts[5] === 'comments' && parts.length === 6) {
+        if (token === READ_ONLY_TOKEN) {
+          res.writeHead(403, {
+            'Content-Type': 'application/json',
+            'x-ratelimit-remaining': '40',
+          });
+          return res.end(JSON.stringify({ message: 'Resource not accessible by personal access token' }));
+        }
+        if (state.failComment) return send(500, { message: 'Server error' });
+        const issue = state.issues.find((item) => item.number === Number(parts[4]));
+        if (!issue) return send(404, { message: 'Not Found' });
+        issue.comments.push(body?.body || '');
+        return send(201, { id: issue.comments.length });
       }
       if (req.method === 'GET' && parts[3] === 'issues' && parts.length === 5) {
         const issue = state.issues.find((item) => item.number === Number(parts[4]));
@@ -113,6 +140,7 @@ function startMockGithub() {
           number: issue.number,
           html_url: issue.html_url,
           state: state.closed.has(issue.number) ? 'closed' : 'open',
+          labels: issue.labels.map((name) => ({ name })),
         });
       }
       return send(404, { message: 'Not Found' });
@@ -180,6 +208,7 @@ test('the Helper saves notes and posts them to GitHub when a token is set', asyn
     configured: false,
     source: '',
     repo: 'nrnerfguy/life-os',
+    workflow_installed: false,
     requests: [],
   });
 
@@ -229,6 +258,20 @@ test('the Helper saves notes and posts them to GitHub when a token is set', asyn
     repo: 'nrnerfguy/life-os',
   });
 
+  // The setup link opens GitHub's new-file page with the workflow filled in.
+  res = await fetch(url('/api/helper/workflow'), { redirect: 'manual' });
+  assert.equal(res.status, 302);
+  const workflowLocation = res.headers.get('location') || '';
+  assert.ok(
+    workflowLocation.startsWith('https://github.com/nrnerfguy/life-os/new/main?filename=')
+  );
+  assert.ok(workflowLocation.includes(encodeURIComponent('.github/workflows/helper.yml')));
+  const workflowYaml = new URL(workflowLocation).searchParams.get('value') || '';
+  assert.ok(workflowYaml.includes('node scripts/helper-agent.mjs'));
+  assert.ok(workflowYaml.includes("'/helper retry'"));
+  assert.ok(workflowLocation.length < 8192);
+  github.state.workflowFile = true;
+
   // A new note goes to GitHub with one step.
   res = await post('/api/helper/requests', {
     text: 'Fix the tick button\nIt is hard to tap.',
@@ -254,6 +297,7 @@ test('the Helper saves notes and posts them to GitHub when a token is set', asyn
   const listed = JSON.parse(listedText);
   assert.equal(listed.configured, true);
   assert.equal(listed.source, 'saved');
+  assert.equal(listed.workflow_installed, true);
   assert.deepEqual(
     listed.requests.map((item) => [item.id, item.sent]),
     [
@@ -279,11 +323,52 @@ test('the Helper saves notes and posts them to GitHub when a token is set', asyn
   res = await post('/api/helper/requests/abc/send', {});
   assert.equal(res.status, 404);
 
-  // When the Helper closes the issue, the note shows Done on the next open.
+  // A new issue is open, so the note shows Posted.
+  let listedNow = await (await fetch(url('/api/helper'))).json();
+  assert.equal(listedNow.requests.find((item) => item.id === 2).state, 'open');
+
+  // The workflow puts labels on the issue while it works and if it stops.
+  const issue7 = github.state.issues.find((item) => item.number === 7);
+  issue7.labels = ['helper-working'];
+  listedNow = await (await fetch(url('/api/helper'))).json();
+  assert.equal(listedNow.requests.find((item) => item.id === 2).state, 'working');
+  assert.equal(listedNow.requests.find((item) => item.id === 2).done, false);
+  issue7.labels = ['helper-setup'];
+  listedNow = await (await fetch(url('/api/helper'))).json();
+  assert.equal(listedNow.requests.find((item) => item.id === 2).state, 'setup');
+  issue7.labels = ['helper-failed'];
+  listedNow = await (await fetch(url('/api/helper'))).json();
+  assert.equal(listedNow.requests.find((item) => item.id === 2).state, 'failed');
+
+  // Try again asks the workflow to run the note once more.
+  res = await post('/api/helper/requests/2/retry', {});
+  assert.equal(res.status, 200);
+  let retried = (await res.json()).request;
+  assert.equal(retried.id, 2);
+  assert.equal(retried.state, 'working');
+  assert.equal(retried.done, false);
+  assert.ok(!Number.isNaN(Date.parse(retried.state_at)));
+  assert.deepEqual(issue7.comments, ['/helper retry']);
+  res = await post('/api/helper/requests/9999/retry', {});
+  assert.equal(res.status, 404);
+  res = await post('/api/helper/requests/abc/retry', {});
+  assert.equal(res.status, 404);
+  github.state.failComment = true;
+  res = await post('/api/helper/requests/2/retry', {});
+  assert.equal(res.status, 502);
+  assert.equal((await res.json()).error, 'GitHub did not accept the note. Try again in a moment.');
+  github.state.failComment = false;
+
+  // When the workflow closes the issue, the note shows Done on the next open.
+  issue7.labels = [];
   github.state.closed.add(7);
   const afterClose = await (await fetch(url('/api/helper'))).json();
   assert.equal(afterClose.requests.find((item) => item.id === 2).done, true);
+  assert.equal(afterClose.requests.find((item) => item.id === 2).state, 'closed');
   assert.equal(afterClose.requests.find((item) => item.id === 1).done, false);
+  res = await post('/api/helper/requests/2/retry', {});
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error, 'That note is already done.');
 
   // Backup files leave the saved token out.
   const exported = await (await fetch(url('/api/export'))).json();
@@ -314,12 +399,19 @@ test('the Helper saves notes and posts them to GitHub when a token is set', asyn
     source: '',
     repo: 'nrnerfguy/life-os',
   });
+  // Without a token, Try again on a posted note asks for one-tap send first.
+  res = await post('/api/helper/requests/1/retry', {});
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error, 'Turn on one-tap send first, then try again.');
   res = await post('/api/helper/requests', { text: 'One more note' });
   assert.equal(res.status, 201);
   const waiting = (await res.json()).request;
   assert.equal(waiting.sent, false);
   assert.equal(waiting.error, '');
   assert.equal(github.state.issues.length, 3);
+  res = await post(`/api/helper/requests/${waiting.id}/retry`, {});
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error, 'Post the note on GitHub first.');
 
   // A token that can see the repo but cannot write Issues fails with a clear reason.
   res = await put('/api/helper/token', { token: READ_ONLY_TOKEN });
@@ -348,6 +440,8 @@ test('the Helper needs the website password and takes a token from Railway too',
     LIFEOS_HELPER_API: github.base,
   });
   let res = await fetch(locked.base + '/api/helper');
+  assert.equal(res.status, 401);
+  res = await fetch(locked.base + '/api/helper/workflow', { redirect: 'manual' });
   assert.equal(res.status, 401);
   res = await fetch(locked.base + '/api/helper/requests', {
     method: 'POST',

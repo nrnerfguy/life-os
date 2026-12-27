@@ -1,17 +1,24 @@
 // The Helper: notes from the phone web app go to GitHub issues in the life-os
-// repo, where the Helper can pick them up. Set LIFEOS_HELPER_TOKEN on the
-// server (or save a token in the Helper sheet) to post notes with one tap.
-// The token never goes into a backup file and never goes back to the browser.
+// repo. A GitHub Actions workflow (scripts/helper-agent.mjs) reads each issue,
+// makes the change, pushes it to main and closes the issue. Set
+// LIFEOS_HELPER_TOKEN on the server (or save a token in the Helper sheet) to
+// post notes with one tap. The token never goes into a backup file and never
+// goes back to the browser.
 import { db, getSetting, setSetting, deleteSetting } from './db.js';
 
 const DEFAULT_REPO = 'nrnerfguy/life-os';
+const WORKFLOW_FILE = '.github/workflows/helper.yml';
 const TEXT_MIN = 2;
 const TEXT_MAX = 2000;
 const TOKEN_RE = /^[\x21-\x7e]{20,500}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const LIST_LIMIT = 10;
-const REFRESH_LIMIT = 5;
-const COLUMNS = 'id, text, created_at, issue_number, issue_url, issue_state, last_error';
+const REFRESH_LIMIT = LIST_LIMIT;
+const RETRY_COMMENT = '/helper retry';
+const COLUMNS = 'id, text, created_at, issue_number, issue_url, issue_state, state_at, last_error';
+const WORKING_LABEL = 'helper-working';
+const FAILED_LABEL = 'helper-failed';
+const SETUP_LABEL = 'helper-setup';
 
 export class HelperError extends Error {
   constructor(message, status = 400) {
@@ -45,6 +52,43 @@ export function helperStatus() {
   return { configured: Boolean(token), source, repo: helperRepo() };
 }
 
+async function workflowLookup(repo, token) {
+  try {
+    const res = await fetch(`${apiBase()}/repos/${repo}/contents/${WORKFLOW_FILE}`, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'life-os-helper',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (res.status === 200) return true;
+    if (res.status === 404) return false;
+  } catch {}
+  return null;
+}
+
+// Check whether the Helper workflow file is on GitHub, so the setup steps can
+// tell the user what is still missing. The repo is public, so when the token
+// cannot read the file list, this asks without a token and keeps the answer
+// for a few minutes. null means "not sure".
+let publicWorkflow = { key: '', at: 0, installed: null };
+export async function helperWorkflowInstalled() {
+  const repo = helperRepo();
+  const { token } = helperToken();
+  if (token) {
+    const withToken = await workflowLookup(repo, token);
+    if (withToken !== null) return withToken;
+  }
+  const key = `${apiBase()}|${repo}`;
+  if (publicWorkflow.key === key && Date.now() - publicWorkflow.at < 5 * 60 * 1000) {
+    return publicWorkflow.installed;
+  }
+  const installed = await workflowLookup(repo, '');
+  publicWorkflow = { key, at: Date.now(), installed };
+  return installed;
+}
+
 function publicRequest(row) {
   return {
     id: row.id,
@@ -52,6 +96,8 @@ function publicRequest(row) {
     created_at: row.created_at,
     sent: Boolean(row.issue_url),
     done: row.issue_state === 'closed',
+    state: row.issue_state || '',
+    state_at: row.state_at || '',
     issue_number: row.issue_number || null,
     issue_url: row.issue_url || '',
     error: row.last_error || '',
@@ -192,8 +238,8 @@ export async function trySendHelperRequest(id) {
   try {
     const issue = await createGitHubIssue({ token, text: row.text, createdAt: row.created_at });
     db.prepare(
-      'UPDATE helper_requests SET issue_number = ?, issue_url = ?, issue_state = ?, last_error = ? WHERE id = ?'
-    ).run(issue.number, issue.url, issue.state, '', row.id);
+      'UPDATE helper_requests SET issue_number = ?, issue_url = ?, issue_state = ?, state_at = ?, last_error = ? WHERE id = ?'
+    ).run(issue.number, issue.url, issue.state, new Date().toISOString(), '', row.id);
   } catch (err) {
     const message =
       err instanceof HelperError
@@ -204,13 +250,27 @@ export async function trySendHelperRequest(id) {
   return requestById(row.id);
 }
 
-// Check the newest open issues, so a note shows "Done" after the Helper closes it.
+// The workflow labels the issue while it works and if it stops. The label tells
+// the phone sheet what is happening. A closed issue means the change is in.
+function issueStateFrom(data) {
+  if (data?.state === 'closed') return 'closed';
+  if (data?.state !== 'open') return '';
+  const labels = Array.isArray(data?.labels)
+    ? data.labels.map((label) => (typeof label === 'string' ? label : label?.name))
+    : [];
+  if (labels.includes(WORKING_LABEL)) return 'working';
+  if (labels.includes(SETUP_LABEL)) return 'setup';
+  if (labels.includes(FAILED_LABEL)) return 'failed';
+  return 'open';
+}
+
+// Check the newest open issues, so a note shows Working, Done, or why it stopped.
 export async function refreshHelperIssueStates() {
   const { token } = helperToken();
   if (!token) return;
   const rows = db
     .prepare(
-      "SELECT id, issue_number FROM helper_requests WHERE issue_url <> '' AND issue_state <> 'closed' AND issue_number IS NOT NULL ORDER BY id DESC LIMIT ?"
+      "SELECT id, issue_number, issue_state FROM helper_requests WHERE issue_url <> '' AND issue_state <> 'closed' AND issue_number IS NOT NULL ORDER BY id DESC LIMIT ?"
     )
     .all(REFRESH_LIMIT);
   if (rows.length === 0) return;
@@ -223,14 +283,54 @@ export async function refreshHelperIssueStates() {
         });
         if (!res.ok) return;
         const data = await res.json();
-        const state = data?.state === 'closed' ? 'closed' : data?.state === 'open' ? 'open' : '';
-        if (!state) return;
-        db.prepare('UPDATE helper_requests SET issue_state = ? WHERE id = ?').run(state, row.id);
+        const state = issueStateFrom(data);
+        if (!state || state === row.issue_state) return;
+        db.prepare('UPDATE helper_requests SET issue_state = ?, state_at = ? WHERE id = ?').run(
+          state,
+          new Date().toISOString(),
+          row.id
+        );
       } catch {
         // Keep the last known state. The next open tries again.
       }
     })
   );
+}
+
+// Ask the GitHub workflow to try an old note again. It watches for this exact
+// comment from the repo owner. Then the note shows Working in the sheet.
+export async function retryHelperRequest(id) {
+  const row = db
+    .prepare('SELECT id, issue_number, issue_state FROM helper_requests WHERE id = ?')
+    .get(id);
+  if (!row) throw new HelperError('That note is not there any more.', 404);
+  if (!row.issue_number) throw new HelperError('Post the note on GitHub first.', 400);
+  if (row.issue_state === 'closed') throw new HelperError('That note is already done.', 400);
+  const { token } = helperToken();
+  if (!token) throw new HelperError('Turn on one-tap send first, then try again.', 400);
+  let res;
+  try {
+    res = await githubFetch(`/repos/${helperRepo()}/issues/${row.issue_number}/comments`, {
+      token,
+      method: 'POST',
+      body: { body: RETRY_COMMENT },
+    });
+  } catch {
+    throw new HelperError(
+      'Life OS could not reach GitHub. Check the internet connection, then try again.',
+      502
+    );
+  }
+  if (!res.ok) {
+    if (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0') {
+      throw new HelperError('GitHub is busy right now. Wait a minute, then try again.', 502);
+    }
+    throw new HelperError(githubErrorMessage(res.status), 502);
+  }
+  db.prepare(
+    "UPDATE helper_requests SET issue_state = 'working', state_at = ?, last_error = '' WHERE id = ?"
+  ).run(new Date().toISOString(), row.id);
+  return requestById(row.id);
 }
 
 export async function saveHelperToken(raw) {

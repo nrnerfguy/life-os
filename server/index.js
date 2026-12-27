@@ -64,9 +64,12 @@ import {
 import {
   HelperError,
   clearHelperToken,
+  helperRepo,
   helperStatus,
+  helperWorkflowInstalled,
   listHelperRequests,
   refreshHelperIssueStates,
+  retryHelperRequest,
   saveHelperToken,
   sendNote,
   trySendHelperRequest,
@@ -1767,16 +1770,42 @@ app.post('/api/photo-reminder/claim', (req, res) => {
 // ---------- Helper (phone web app) ----------
 
 // Notes from the Helper sheet. Life OS saves each note and posts it as a GitHub
-// issue when a token is set, so the Helper can pick it up.
+// issue when a token is set. A GitHub Actions workflow then makes the change
+// by itself, pushes it to main, and closes the issue.
 app.get('/api/helper', async (req, res) => {
   try {
     const status = helperStatus();
-    if (status.configured) await refreshHelperIssueStates();
-    res.json({ ...status, requests: listHelperRequests() });
+    const [workflowInstalled] = await Promise.all([
+      helperWorkflowInstalled(),
+      status.configured ? refreshHelperIssueStates() : Promise.resolve(),
+    ]);
+    res.json({ ...status, workflow_installed: workflowInstalled, requests: listHelperRequests() });
   } catch (err) {
     console.error('Helper load failed:', err);
     res.status(500).json({ error: 'Life OS could not load the Helper. Try again.' });
   }
+});
+
+// GitHub does not let a token add files under .github/workflows without the
+// Workflows permission. So the owner adds the workflow once with one tap:
+// this link opens GitHub's new-file page with the workflow filled in, ready
+// for "Commit changes". The source copy is scripts/helper-workflow.yml.
+app.get('/api/helper/workflow', (req, res) => {
+  let yaml = '';
+  try {
+    yaml = fs.readFileSync(path.join(rootDir, 'scripts', 'helper-workflow.yml'), 'utf8');
+  } catch {
+    yaml = '';
+  }
+  if (!yaml.trim()) {
+    return res.status(404).json({ error: 'The Helper workflow file is missing.' });
+  }
+  const repo = helperRepo();
+  const url = `https://github.com/${repo}/new/main?filename=${encodeURIComponent(
+    '.github/workflows/helper.yml'
+  )}&value=${encodeURIComponent(yaml)}`;
+  res.setHeader('Cache-Control', 'no-store');
+  res.redirect(302, url);
 });
 
 app.post('/api/helper/requests', async (req, res) => {
@@ -1806,6 +1835,23 @@ app.post('/api/helper/requests/:id/send', async (req, res) => {
     }
     console.error('Helper resend failed:', err);
     res.status(500).json({ error: 'Life OS could not send the note. Try again.' });
+  }
+});
+
+app.post('/api/helper/requests/:id/retry', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(404).json({ error: 'That note is not there any more.' });
+  }
+  try {
+    const request = await retryHelperRequest(id);
+    res.json({ request });
+  } catch (err) {
+    if (err instanceof HelperError) {
+      return res.status(err.status || 400).json({ error: err.message });
+    }
+    console.error('Helper retry failed:', err);
+    res.status(500).json({ error: 'Life OS could not try the note again. Try again.' });
   }
 });
 
