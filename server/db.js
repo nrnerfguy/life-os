@@ -74,16 +74,6 @@ CREATE TABLE IF NOT EXISTS weekly_reviews (
   note TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE TABLE IF NOT EXISTS helper_requests (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  text TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  issue_number INTEGER,
-  issue_url TEXT NOT NULL DEFAULT '',
-  issue_state TEXT NOT NULL DEFAULT '',
-  state_at TEXT NOT NULL DEFAULT '',
-  last_error TEXT NOT NULL DEFAULT ''
-);
 `);
 
 // The first run gets the original daily routine. After that, Settings owns the
@@ -109,7 +99,10 @@ function ensureColumn(table, column, definition) {
 ensureColumn('todos', 'due_date', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('recipe_book', 'favorite', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('todos', 'uid', "TEXT NOT NULL DEFAULT ''");
-ensureColumn('helper_requests', 'state_at', "TEXT NOT NULL DEFAULT ''");
+
+// The Helper is gone. Clear its old notes and saved token from older data files.
+db.exec('DROP TABLE IF EXISTS helper_requests;');
+db.exec("DELETE FROM settings WHERE key GLOB 'helper_*';");
 
 // Give every to-do a stable id, so the Mac and the website can merge their
 // to-do lists without matching by row number. Old rows get an id from their

@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, timeZoneName } from '../api.js';
-import HelperSheet from '../HelperSheet.jsx';
 import SettingsSection from '../SettingsSection.jsx';
 import Loading from '../Loading.jsx';
 import GoogleSettingsCard from '../GoogleSettingsCard.jsx';
@@ -84,10 +83,9 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
   const [error, setError] = useState('');
   const [tzFixing, setTzFixing] = useState(false);
   const [tzError, setTzError] = useState('');
-  // Phone web app layout: folded rows and the Helper button. The Mac app never matches.
+  // Phone web app layout: folded rows. The Mac app never matches.
   const [isPhone, setIsPhone] = useState(phoneNow);
   const [openFold, setOpenFold] = useState('');
-  const [helperOpen, setHelperOpen] = useState(false);
 
   const [photoFolderSaving, setPhotoFolderSaving] = useState(false);
   const [photoMessage, setPhotoMessage] = useState('');
@@ -156,7 +154,6 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
       setIsPhone(mq.matches);
       if (!mq.matches) {
         setOpenFold('');
-        setHelperOpen(false);
       }
     };
     if (mq.addEventListener) mq.addEventListener('change', onChange);
@@ -170,7 +167,6 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
   useEffect(() => {
     if (phoneWeb) return;
     setOpenFold('');
-    setHelperOpen(false);
   }, [phoneWeb]);
 
   // Show a failed action near the user, not at the top of a long folded card.
@@ -475,23 +471,6 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
               : 'Connect Notion and Google Calendar, and keep a copy of your data.'}
           </p>
         </div>
-        {phoneWeb && (
-          <button type="button" className="helper-trigger" onClick={() => setHelperOpen(true)}>
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              aria-hidden="true"
-            >
-              <path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8" />
-            </svg>
-            Helper
-          </button>
-        )}
       </header>
 
       {error && (
@@ -1059,9 +1038,7 @@ export default function Settings({ hosted = false, codeRequired = false, onSignO
             preview. Each one works only after you connect it yourself.
           </p>
         )}
-      </SettingsSection>
-
-      {phoneWeb && <HelperSheet open={helperOpen} onClose={() => setHelperOpen(false)} />}
+            </SettingsSection>
     </div>
   );
 }
